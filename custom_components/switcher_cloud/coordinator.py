@@ -21,7 +21,6 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import SwitcherApiError, SwitcherAuthError, SwitcherClient
 from .const import CONF_ACCOUNT, CONF_PASSWORD, DEFAULT_SCAN_INTERVAL, DOMAIN
-from .inbox import Inbox
 from .devices import (
     AUTO_SHUTDOWN_WRITABLE,
     CURTAIN_LINE,
@@ -37,6 +36,7 @@ from .devices import (
     body_plug_single,
     body_switch,
 )
+from .inbox import Inbox
 
 _LOGGER = logging.getLogger(__name__)
 

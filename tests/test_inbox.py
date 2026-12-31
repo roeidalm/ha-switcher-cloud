@@ -254,9 +254,11 @@ async def test_recover_unindexed_page_after_restart(open_inbox, fetch, send):
     box = await open_inbox()
     await box.async_watch("start")
     fetch.return_value = page()
-    with patch.object(box, "_index", side_effect=asyncio.CancelledError):
-        with pytest.raises(asyncio.CancelledError):
-            await box.async_list()
+    with (
+        patch.object(box, "_index", side_effect=asyncio.CancelledError),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await box.async_list()
     box.close()
     restarted = await open_inbox()
     assert not restarted.armed

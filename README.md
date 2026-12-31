@@ -5,7 +5,7 @@
 
 Control shared Switcher devices from Home Assistant across separate networks. Review invitations, schedules, energy estimates and firmware versions from one Switcher account. [Installation and coverage in English](docs/installation.md) · [Releases](https://github.com/roeidalm/ha-switcher-cloud/releases)
 
-**גרסת בטא 1.2.0b3** · [English notes and verification](docs/verification.md)
+**גרסת בטא 1.2.0b4** · [English notes and verification](docs/verification.md)
 
 הרכיב מחבר את Home Assistant לחשבון Switcher בענן. הוא מתאים גם לשרת HA חיצוני ולמכשיר שכבר מחובר לראוטר אחר. כל צד צריך חיבור לאינטרנט. אין צורך בכתובת המקומית של המכשיר, בגילוי ברשת, בהפניית פורטים או בהתקנת אפליקציה בטלפון של המשתמש המוזמן.
 
