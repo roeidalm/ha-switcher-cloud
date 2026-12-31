@@ -8,7 +8,7 @@ from typing import Any
 
 import voluptuous as vol
 from aioswitcher.api.remotes import SwitcherBreezeRemote
-from aioswitcher.device import ThermostatFanLevel, ThermostatMode
+from aioswitcher.device import DeviceState, ThermostatFanLevel, ThermostatMode, ThermostatSwing
 from homeassistant.components.climate import (
     FAN_AUTO,
     FAN_HIGH,
@@ -241,8 +241,22 @@ class BreezeClimate(SwitcherCloudEntity, ClimateEntity):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="breeze_unsupported"
                 ) from err
+            local = None
+            if timer_minutes is None:
+                args: dict[str, Any] = {"remote": remote, "update_state": False}
+                if mode is not None or power is not None:
+                    args["state"] = DeviceState.ON if mode is not None or power else DeviceState.OFF
+                if mode is not None:
+                    args["mode"] = MODE[mode]
+                if temperature is not None:
+                    args["target_temp"] = int(temperature)
+                if fan is not None:
+                    args["fan_level"] = LEVEL[fan]
+                if swing is not None:
+                    args["swing"] = ThermostatSwing.ON if SWING[swing] else ThermostatSwing.OFF
+                local = ("breeze", args)
             await self.coordinator.async_control(
-                self._did, body, command.confirmed, relation_did=state["did_int"]
+                self._did, body, command.confirmed, relation_did=state["did_int"], local=local,
             )
 
     async def async_turn_on(self) -> None:

@@ -202,6 +202,7 @@ def test_panel_entities_and_unsupported_sensor(monkeypatch):
         co.run_hint = {}
         co.client.uid = 8
         co.client.pwd_block.return_value = bytes(32)
+        co.lan.attempt = AsyncMock(return_value=False)
         co._send_and_confirm = AsyncMock()
         await SwitcherCloudCoordinator._set_switch(co, "42_L4", True, None, 600)
         args, kwargs = co._send_and_confirm.await_args

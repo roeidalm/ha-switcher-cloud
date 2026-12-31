@@ -34,7 +34,12 @@ def _device_lines(rows: list[dict]) -> str:
         model = PRODUCTS.get(code, code)
         version = display_version(row.get("firmware")) or "—"
         online = "●" if any(item.get("online") for item in circuits) else "○"
-        labels.append(f"- {online} `{name or 'Switcher'}` · {model} · v{version} · ×{len(circuits)}")
+        source = "LAN" if row.get("state_source") == "lan" else "Cloud"
+        if row.get("state_source") == "unavailable":
+            source = "—"
+        labels.append(
+            f"- {online} `{name or 'Switcher'}` · {model} · v{version} · ×{len(circuits)} · {source}"
+        )
     return "\n".join(labels) or "—"
 
 
@@ -52,7 +57,7 @@ class AccountSteps:
         return self.async_show_form(
             step_id="inventory",
             description_placeholders={
-                "success": "✓" if co.last_update_success else "✗",
+                "success": "✓" if co.last_update_success and co.lan.cloud_available else "✗",
                 "owned": _device_lines([r for r in rows if r.get("owner")]),
                 "shared": _device_lines([r for r in rows if not r.get("owner")]),
             },

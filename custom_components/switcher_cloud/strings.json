@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Switcher Cloud",
-        "description": "Connect a Switcher account to control its devices over the internet.",
+        "description": "Connect a Switcher account. After signing in you can add local control for supported devices.",
         "menu_options": {
           "login": "Sign in",
           "register": "Create an account (experimental)"
@@ -240,6 +240,12 @@
     },
     "http_reports_disabled": {
       "message": "Unencrypted report requests are disabled. Select Home Assistant as the source where available, or review Cloud report privacy under Configure."
+    },
+    "lan_failed": {
+      "message": "The local connection is unavailable or the device has changed. Check network access and pairing."
+    },
+    "lan_uncertain": {
+      "message": "The local command could not be confirmed. It was not resent. Check the device state before trying again."
     }
   },
   "services": {
@@ -719,7 +725,8 @@
           "reports": "Tariff and report privacy",
           "browse": "History, costs and firmware",
           "inventory": "My devices and permissions",
-          "inbox_status": "Invitation watch and saved copies"
+          "inbox_status": "Invitation watch and saved copies",
+          "lan": "Local connection and cloud fallback"
         }
       },
       "inbox": {
@@ -818,10 +825,46 @@
         "data": {
           "action": "Action"
         }
+      },
+      "lan": {
+        "title": "Choose how to reach a device",
+        "description": "● Local connection configured · ○ Cloud only. All shared circuits of the selected device use the same connection.\n\nPrefer local uses local readings and commands first. Cloud fallback is allowed only before sending a local command. Local only applies to basic controls. Account features and other cloud actions still use Switcher. Shared devices require current cloud access.\n\nChoose Cloud only to remove saved local credentials, even for a device no longer shared. Optional discovery listens for up to six seconds. If broadcasts cannot cross your VPN, enter the details manually.",
+        "data": {
+          "device": "Switcher device",
+          "mode": "Connection mode",
+          "discover": "Listen for local broadcasts during setup"
+        }
+      },
+      "lan_manual": {
+        "title": "Enter local connection details",
+        "description": "{model} · Cloud device #{device}\n\nEnter the device’s private IPv4 address reachable from Home Assistant and its LAN identifiers. Use the six-digit hexadecimal local ID from Switcher discovery. If prompted, enter the two-digit hexadecimal login key or the token issued by Switcher.\n\nCheck the address and identifiers carefully. Saving enables periodic local status requests. Connection details may be included in Home Assistant backups.",
+        "data": {
+          "host": "Private IPv4 address",
+          "device_id": "Local device ID",
+          "device_key": "Local login key",
+          "token": "Switcher token",
+          "confirm": "I verified this device and have permission for local polling and control"
+        }
+      },
+      "lan_detected": {
+        "title": "Confirm the detected device",
+        "description": "{model} · Cloud device #{device}\n\nVerify the local IPv4 address and device ID. If prompted, enter the token issued by Switcher. Saving enables periodic local status requests. Connection details may be included in Home Assistant backups.",
+        "data": {
+          "target": "Local IPv4 address and device ID",
+          "token": "Switcher token",
+          "confirm": "I verified this device and have permission for local polling and control"
+        }
       }
     },
     "error": {
-      "invalid_email": "Enter a valid email of at most 32 bytes."
+      "invalid_email": "Enter a valid email of at most 32 bytes.",
+      "lan_host": "Enter a private IPv4 address in 10.x.x.x, 172.16–31.x.x or 192.168.x.x that does not end in .0 or .255.",
+      "lan_id": "Enter exactly six hexadecimal digits from the local device ID.",
+      "lan_key": "Enter exactly two hexadecimal digits from the local login key.",
+      "lan_token": "Check the format of the token issued by Switcher.",
+      "lan_permission": "Verify the device and confirm permission before enabling local control.",
+      "lan_not_found": "No unique local match was found. Enter the details manually or cancel.",
+      "lan_conflict": "Another device already uses this address or local ID. Check the saved connections."
     },
     "abort": {
       "unavailable": "The account is unavailable. Check the connection and sign-in.",
@@ -840,7 +883,9 @@
       "history_months": "Select at most 12 calendar months per monthly report.",
       "history_no_cost": "Switcher offers costs for plugs, heaters and complete lighting panels. Select a supported device with access to every circuit.",
       "http_reports_disabled": "Unencrypted report requests are disabled. Select Home Assistant as the source where available, or review Tariff and report privacy under Configure.",
-      "empty_saved": "No unexpired copies are saved. No messages were fetched."
+      "empty_saved": "No unexpired copies are saved. No messages were fetched.",
+      "lan_empty": "No supported devices or saved local connections are available for this account.",
+      "lan_removed": "This device is unavailable or its identity changed. Check account access or choose Cloud only to remove a saved connection."
     }
   },
   "selector": {
@@ -937,6 +982,13 @@
         "start": "Start watching and save responses",
         "stop": "Stop watching",
         "back": "Back to menu"
+      }
+    },
+    "lan_mode": {
+      "options": {
+        "prefer_local": "Prefer local with cloud fallback",
+        "local": "Local only for basic controls",
+        "cloud": "Cloud only · Remove local connection"
       }
     }
   }

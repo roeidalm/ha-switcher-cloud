@@ -104,6 +104,7 @@ class SwitcherCloudSwitch(SwitcherCloudEntity, SwitchEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
+            **super().extra_state_attributes,
             "work_status": self._st().get("workstatus_hex"),
             "pending_target": self.coordinator.pending.get((self._did, self._gang or 0)),
         }
@@ -168,7 +169,9 @@ class SwitcherCloudChildLock(SwitcherCloudEntity, SwitchEntity):
         body = body_curtain_lock(st["did_int"], self.coordinator.client.uid,
                                  self.coordinator.client.pwd_block(st.get("device_pwd") or ""),
                                  locked, st.get("line_no", 0))
-        await self.coordinator.async_control(self._did, body, lambda s: s.get("locked") == locked)
+        await self.coordinator.async_control(
+            self._did, body, lambda s: s.get("locked") == locked, local=("lock", {"locked": locked})
+        )
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self._set(True)

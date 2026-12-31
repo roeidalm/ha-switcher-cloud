@@ -144,7 +144,8 @@ async def test_concurrent_changes_use_confirmed_settings(remote, state, coordina
     entity = climate.BreezeClimate(coordinator, "1234", {remote.remote_id: remote})
     sent = []
 
-    async def control(did, body, done, *, relation_did):
+    async def control(did, body, done, *, relation_did, local):
+        assert local[0] == "breeze"
         sent.append(body)
         await asyncio.sleep(0)
         state.update(target_temp=22)

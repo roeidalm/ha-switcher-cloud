@@ -10,6 +10,8 @@ This community fork extends [Shaul Bar-Lev’s Switcher Cloud](https://github.co
 
 Under **Configure → My devices and permissions**, check the latest account snapshot for devices you own and those without admin access. The list groups circuits per device and shows online status and firmware. A shared device can appear even if there are no unread invitations.
 
+For optional direct control, open **Configure → Local connection and cloud fallback**. Review the [LAN control matrix and pairing steps](lan.md). The default remains cloud only.
+
 ## Watch for a new invitation
 
 Open **Configure → Invitation watch and saved copies** to review the local status, view saved offers or explicitly start or stop a watch. The latest read summary, also returned as `last_read` by a live `list_invitations` call, counts messages before filtering and distinguishes expired, resolved and actionable shares. It resets on reload. A cache-only call returns `last_read: null`. Each invitation's `use_until` is a Unix timestamp limiting local use. A message already delivered to another client can be absent from the unread inbox.

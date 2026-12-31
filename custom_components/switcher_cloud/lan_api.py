@@ -1,0 +1,273 @@
+"""Typed operations for one already-connected Switcher LAN client.
+
+The caller owns device authorization, transport choice, timeouts and confirmation.
+An acknowledgment alone never establishes that the requested change took effect.
+"""
+from __future__ import annotations
+
+import re
+from datetime import timedelta
+
+from aioswitcher.api import Command, SwitcherApi
+from aioswitcher.api.remotes import SwitcherBreezeRemote
+from aioswitcher.device import (
+    DeviceState,
+    DeviceType,
+    ShutterChildLock,
+    ShutterDirection,
+    ThermostatFanLevel,
+    ThermostatMode,
+    ThermostatSwing,
+)
+
+from .devices import (
+    CURTAIN_LINE,
+    LIGHT_LINE,
+    PANEL_LINES,
+    Family,
+    auto_shutdown_valid,
+    classify_line,
+    is_timed,
+    is_water_heater,
+    model_code,
+)
+
+_MODELS = {model.hex_rep.upper(): model for model in DeviceType}
+_BREEZE_FIELDS = {
+    "state": DeviceState,
+    "mode": ThermostatMode,
+    "fan_level": ThermostatFanLevel,
+    "swing": ThermostatSwing,
+}
+
+
+def model_for(st: dict) -> DeviceType | None:
+    """Require both libraries to recognize the same model and cloud line."""
+    code = model_code(st.get("device_type"))
+    line, kind = st.get("line_no", 0), st.get("line_type", 0)
+    if not code or type(line) is not int or type(kind) is not int:
+        return None
+    family, _, _ = classify_line(code, line, kind)
+    if family is Family.UNKNOWN or st.get("family") != family.value:
+        return None
+    if family is not Family.MIX and (line or kind):
+        return None
+    return _MODELS.get(code)
+
+
+def _index(st: dict) -> int:
+    """LAN numbers each kind separately. Count even lines not shared with us."""
+    if st["family"] != Family.MIX:
+        return 0
+    lines = PANEL_LINES[st["device_type"].upper()]
+    return lines[:st["line_no"] - 1].count(st["line_type"])
+
+
+def _breeze_supported(st: dict, args: dict) -> bool:
+    remote = args.get("remote")
+    target = args.get("target_temp", 0)
+    update = args.get("update_state", False)
+    if (
+        not isinstance(remote, SwitcherBreezeRemote)
+        or not remote.remote_id
+        or remote.remote_id != st.get("remote_id")
+        or args.keys() - _BREEZE_FIELDS.keys() - {"remote", "target_temp", "update_state"}
+        or type(target) is not int
+        or type(update) is not bool
+        or any(args.get(k) is not None and not isinstance(args[k], t)
+               for k, t in _BREEZE_FIELDS.items())
+    ):
+        return False
+    mode, fan, swing = args.get("mode"), args.get("fan_level"), args.get("swing")
+    if not (args.get("state") or mode or fan or swing or target):
+        return False
+    if mode is not None and mode not in remote.supported_modes:
+        return False
+    if target and not remote.min_temperature <= target <= remote.max_temperature:
+        return False
+    # A separate swing request mixed with other fields would send two IR signals.
+    if swing is not None and remote.separated_swing_command:
+        return not (update or target or mode or fan or args.get("state"))
+    return True
+
+
+def can_write(st: dict, op: str, args: dict) -> bool:
+    """Check a command without sending it, including exact LAN timer granularity."""
+    if model_for(st) is None or not isinstance(args, dict):
+        return False
+    family = Family(st["family"])
+    code = st["device_type"]
+    if op == "power":
+        seconds = args.get("seconds")
+        if (
+            args.keys() != {"on", "seconds"} or type(args["on"]) is not bool
+            or type(seconds) is not int or not 0 <= seconds <= 150 * 60 or seconds % 60
+        ):
+            return False
+        if family is Family.MIX:
+            return st["line_type"] == LIGHT_LINE and seconds == 0
+        return family in (Family.PLUG, Family.BATH_HEATER) and (
+            seconds == 0 or (args["on"] and is_timed(code) and st.get("timed", True) is True)
+        )
+    if op == "shutdown":
+        seconds = args.get("seconds")
+        return (
+            family is Family.PLUG and is_water_heater(code) and st.get("boiler", True) is True
+            and args.keys() == {"seconds"} and type(seconds) is int
+            and seconds % 60 == 0 and auto_shutdown_valid(family, seconds)
+        )
+    if op == "breeze":
+        return family is Family.AIRCON and _breeze_supported(st, args)
+    if family is Family.CURTAIN or (family is Family.MIX and st["line_type"] == CURTAIN_LINE):
+        if op == "position":
+            return (args.keys() == {"position"} and type(args["position"]) is int
+                    and 0 <= args["position"] <= 100)
+        if op == "lock":
+            return args.keys() == {"locked"} and type(args["locked"]) is bool
+        return op == "stop" and not args
+    return False
+
+
+def _frame(response, end: int) -> bytes:
+    """Reject partial reads. aioswitcher's successful flag only checks for data."""
+    raw = getattr(response, "unparsed_response", None)
+    # End is exclusive of the four trailing checksum bytes. The frame's
+    # declared little-endian length includes those bytes.
+    if (
+        getattr(response, "successful", False) is not True
+        or not isinstance(raw, bytes)
+        or len(raw) < end + 4
+        or raw[:2] != b"\xfe\xf0"
+        or int.from_bytes(raw[2:4], "little") != len(raw)
+    ):
+        raise ValueError("Invalid or incomplete Switcher state response")
+    return raw
+
+
+def _seconds(value: str) -> int:
+    """Duration strings can exceed 24 hours. Reject signed counter sentinels."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{2,7}:[0-5][0-9]:[0-5][0-9]", value):
+        raise ValueError("Invalid Switcher duration")
+    hours, minutes, seconds = map(int, value.split(":"))
+    total = hours * 3600 + minutes * 60 + seconds
+    if total > 0x7FFF_FFFF:
+        raise ValueError("Invalid Switcher duration")
+    return total
+
+
+def _power_state(response, st: dict) -> dict:
+    heater = st["family"] == Family.BATH_HEATER
+    raw = _frame(response, 108 if heater else 101)
+    if (
+        not isinstance(response.state, DeviceState)
+        or (not heater and raw[76] != 0)
+        or type(response.power_consumption) is not int
+        or not 0 <= response.power_consumption <= 65535
+    ):
+        raise ValueError("Invalid Switcher power reading")
+    remaining = _seconds(response.time_left)
+    limit = _seconds(response.auto_shutdown)
+    data = {
+        "on": response.state is DeviceState.ON,
+        "power_raw": response.power_consumption,
+        "remaining": remaining,
+        "lasttime": remaining,
+        "secs_on": _seconds(response.time_on),
+        "autoclosing": limit,
+        "isdelay": None,  # LAN does not expose a reliable delay-mode flag.
+    }
+    if is_timed(st["device_type"]):
+        data["auto_shutdown_s"] = limit
+    return data
+
+
+def _breeze_state(response, st: dict) -> dict:
+    raw = _frame(response, 92)
+    # Unknown enums are coerced by aioswitcher into plausible defaults.
+    if (
+        not response.remote_id or response.remote_id != st.get("remote_id")
+        or raw[78] not in (0, 1) or raw[79] not in range(1, 6)
+        or raw[81] >> 4 > 3 or raw[81] & 15 not in (0, 1)
+        or not isinstance(response.state, DeviceState)
+        or not isinstance(response.mode, ThermostatMode)
+        or not isinstance(response.fan_level, ThermostatFanLevel)
+        or not isinstance(response.swing, ThermostatSwing)
+    ):
+        raise ValueError("Invalid Switcher Breeze state or mismatched remote")
+    return {
+        "on": response.state is DeviceState.ON,
+        "remote_id": response.remote_id,
+        "temperature": response.temperature,
+        "target_temp": response.target_temperature,
+        "mode": int(response.mode.value, 16),
+        "fan": int(response.fan_level.value, 16),
+        "swing": response.swing is ThermostatSwing.ON,
+    }
+
+
+async def read(api: SwitcherApi, st: dict) -> dict:
+    """Read only the indicated model and circuit, returning fresh state fields."""
+    if model_for(st) is None:
+        raise ValueError("Unsupported Switcher LAN model or line")
+    family = Family(st["family"])
+    if family is Family.PLUG:
+        return _power_state(await api.get_state(), st)
+    if family is Family.BATH_HEATER:
+        return _power_state(await api.get_heater_state(), st)
+    if family is Family.AIRCON:
+        return _breeze_state(await api.get_breeze_state(), st)
+
+    index = _index(st)
+    # Unlike the API argument, the response uses the absolute circuit ordinal.
+    offset = 76 + 16 * (st["line_no"] - 1 if family is Family.MIX else 0)
+    if family is Family.MIX and st["line_type"] == LIGHT_LINE:
+        response = await api.get_light_state(index=index)
+        raw = _frame(response, offset + 1)
+        if raw[offset] not in (0, 1) or not isinstance(response.state, DeviceState):
+            raise ValueError("Invalid Switcher light state")
+        return {"on": response.state is DeviceState.ON}
+    response = await api.get_shutter_state(index=index)
+    raw = _frame(response, offset + 4)
+    if (
+        type(response.position) is not int or not 0 <= response.position <= 100
+        or raw[offset + 1] not in (0, 1)
+        or not isinstance(response.direction, ShutterDirection)
+        or not isinstance(response.child_lock, ShutterChildLock)
+    ):
+        raise ValueError("Invalid Switcher shutter state")
+    return {
+        "on": response.position > 0,
+        "position": response.position,
+        "moving_up": response.direction is ShutterDirection.SHUTTER_UP,
+        "moving_down": response.direction is ShutterDirection.SHUTTER_DOWN,
+        "locked": response.child_lock is ShutterChildLock.ON,
+    }
+
+
+async def write(api: SwitcherApi, st: dict, op: str, args: dict) -> None:
+    """Dispatch once. The caller must confirm with a subsequent read."""
+    if not can_write(st, op, args):
+        raise ValueError("Unsupported Switcher LAN command or arguments")
+    index = _index(st)
+    if op == "power" and st["family"] == Family.MIX:
+        response = await api.set_light(DeviceState.ON if args["on"] else DeviceState.OFF, index=index)
+    elif op == "power":
+        response = await api.control_device(
+            Command.ON if args["on"] else Command.OFF, minutes=args["seconds"] // 60
+        )
+    elif op == "shutdown":
+        response = await api.set_auto_shutdown(timedelta(seconds=args["seconds"]))
+    elif op == "position":
+        response = await api.set_position(args["position"], index=index)
+    elif op == "stop":
+        response = await api.stop_shutter(index=index)
+    elif op == "lock":
+        response = await api.set_shutter_child_lock(
+            ShutterChildLock.ON if args["locked"] else ShutterChildLock.OFF, index=index
+        )
+    elif op == "breeze":
+        response = await api.control_breeze_device(**args)
+    else:
+        raise ValueError("Unsupported Switcher LAN command")
+    if getattr(response, "successful", False) is not True:
+        raise RuntimeError("Missing Switcher LAN acknowledgment")

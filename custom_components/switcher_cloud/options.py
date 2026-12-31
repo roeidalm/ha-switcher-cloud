@@ -29,6 +29,7 @@ from .account_ui import AccountSteps, local_time
 from .api import SwitcherApiError, SwitcherAuthError
 from .const import CONF_HTTP_REPORTS, CONF_TARIFF
 from .inbox import SavedOnly
+from .lan_ui import LanSteps
 from .reports_ui import ReportSteps, _number
 
 
@@ -40,7 +41,7 @@ def valid_email(value: str) -> bool:
     )
 
 
-class ManagementFlow(AccountSteps, ReportSteps, OptionsFlow):
+class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
     """Keep transient user lists and invitations in memory during the flow only."""
 
     _offers: dict[str, Invitation]
@@ -60,7 +61,7 @@ class ManagementFlow(AccountSteps, ReportSteps, OptionsFlow):
             return self.async_abort(reason="unavailable")
         return self.async_show_menu(
             step_id="init",
-            menu_options=["inventory", "inbox", "inbox_status", "browse", "sharing", "reports"],
+            menu_options=["inventory", "lan", "inbox", "inbox_status", "browse", "sharing", "reports"],
         )
 
     async def async_step_reports(self, user_input=None) -> ConfigFlowResult:

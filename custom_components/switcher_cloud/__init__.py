@@ -49,6 +49,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntry
     await coordinator.async_config_entry_first_refresh()
     await coordinator.inbox.async_load()
     entry.runtime_data = coordinator
+    paired = entry.options.get("lan", {})
+
+    async def _options_updated(_hass: HomeAssistant, updated: SwitcherCloudConfigEntry) -> None:
+        nonlocal paired
+        if (bindings := updated.options.get("lan", {})) != paired:
+            paired = bindings
+            await coordinator.async_refresh()
+
+    entry.async_on_unload(entry.add_update_listener(_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     coordinator.start_realtime()
     return True

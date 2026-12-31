@@ -40,6 +40,17 @@ async def async_setup_entry(
     async_add_new_devices(coordinator, entry, async_add_entities, factory)
 
 
+def _toward(state: dict, target: int) -> bool:
+    position = state.get("position")
+    if position is None:
+        return False
+    up, down = state.get("moving_up"), state.get("moving_down")
+    if up or down:
+        return bool((up and not down and position < target) or
+                    (down and not up and position > target))
+    return position == target
+
+
 class SwitcherCloudCover(SwitcherCloudEntity, CoverEntity):
     _attr_device_class = CoverDeviceClass.SHUTTER
     _attr_supported_features = (
@@ -78,7 +89,9 @@ class SwitcherCloudCover(SwitcherCloudEntity, CoverEntity):
             position, st.get("line_no", 0))
         await self.coordinator.async_control(
             self._did, body,
-            lambda s: s.get("moving_up") or s.get("moving_down") or s.get("position") == position)
+            lambda s: _toward(s, position),
+            local=("position", {"position": position}),
+        )
 
     async def async_open_cover(self, **kwargs: Any) -> None:
         await self._go(100)
@@ -97,4 +110,6 @@ class SwitcherCloudCover(SwitcherCloudEntity, CoverEntity):
             ACTION_STOP, st.get("line_no", 0),
             moving=bool(st.get("moving_up") or st.get("moving_down")))
         await self.coordinator.async_control(
-            self._did, body, lambda s: not (s.get("moving_up") or s.get("moving_down")))
+            self._did, body, lambda s: not (s.get("moving_up") or s.get("moving_down")),
+            local=("stop", {}),
+        )

@@ -7,7 +7,7 @@
     "@roeidalm"
   ],
   "config_flow": true,
-  "connectivity": ["cloud"],
+  "connectivity": ["cloud", "network"],
   "documentation": "https://github.com/roeidalm/ha-switcher-cloud",
   "integration_type": "hub",
   "iot_class": "cloud_push",

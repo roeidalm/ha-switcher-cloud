@@ -131,6 +131,43 @@ async def run(directory: str) -> None:
             assert report["step_id"] == "version"
             assert report["description_placeholders"]["installed"] == "2.26"
             await opt.async_configure(fid, {})
+            touch = next(k for k, row in fleet.items() if row["device_type"] == "030B")
+            with (
+                patch("custom_components.switcher_cloud.lan.SwitcherApi") as local,
+                patch("custom_components.switcher_cloud.lan.lan_api.read") as sample,
+                patch("custom_components.switcher_cloud.lan.lan_api.write") as send,
+                patch.object(SwitcherClient, "send_control_single") as cloud,
+                patch.object(SwitcherClient, "session_ready", return_value=True),
+                patch.object(SwitcherClient, "get_devices", return_value=[
+                    {"DID": int(touch), "DeviceType": "030B", "UserType": 2}
+                ]),
+            ):
+                sample.return_value = {"on": False, "power_raw": 0, "remaining": 0}
+                fid = (await opt.async_init(entry.entry_id))["flow_id"]
+                await opt.async_configure(fid, {"next_step_id": "lan"})
+                step = await opt.async_configure(fid, {
+                    "device": touch, "mode": "prefer_local", "discover": False,
+                })
+                assert step["step_id"] == "lan_manual"
+                local.assert_not_called()
+                await opt.async_configure(fid, {
+                    "host": "192.168.50.61", "device_id": "aabbcc",
+                    "device_key": "22", "confirm": True,
+                })
+                await hass.async_block_till_done()
+                co = entry.runtime_data
+                assert co.data[touch]["state_source"] == "lan"
+                sample.side_effect = [sample.return_value, {"on": True, "power_raw": 700}]
+                await co.async_set_switch(touch, True)
+                send.assert_awaited_once()
+                cloud.assert_not_called()
+                assert co.data[touch]["on"] is True
+                fid = (await opt.async_init(entry.entry_id))["flow_id"]
+                await opt.async_configure(fid, {"next_step_id": "lan"})
+                await opt.async_configure(fid, {"device": touch, "mode": "cloud"})
+                await hass.async_block_till_done()
+                assert "lan" not in entry.options and "state_source" not in co.data[touch]
+                print("Mock LAN pairing, read, confirmed write and unpair OK")
             assert await hass.config_entries.async_unload(entry.entry_id)
             await hass.async_block_till_done()
     finally:

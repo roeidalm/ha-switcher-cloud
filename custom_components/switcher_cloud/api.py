@@ -42,6 +42,10 @@ class SwitcherApiError(Exception):
     pass
 
 
+class SwitcherConnectionError(SwitcherApiError):
+    """Network interruption, distinct from a rejected login or invalid response."""
+
+
 class SwitcherAuthError(SwitcherApiError):
     pass
 
@@ -422,7 +426,7 @@ class SwitcherClient:
             pending, self._pending = self._pending, {}
         for q in pending.values():
             with contextlib.suppress(queue.Full):
-                q.put_nowait(self.auth_error or SwitcherApiError("connection closed"))
+                q.put_nowait(self.auth_error or SwitcherConnectionError("connection closed"))
         if s is not None:
             with contextlib.suppress(OSError):
                 s.shutdown(socket.SHUT_RDWR)            # wake a blocked recv
@@ -595,7 +599,7 @@ class SwitcherClient:
                 raise self.auth_error
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise SwitcherApiError("not connected")
+                raise SwitcherConnectionError("not connected")
             if self._ready.wait(timeout=min(remaining, 0.2)):
                 return
 
@@ -647,13 +651,13 @@ class SwitcherClient:
                     _LOGGER.warning("%s requests timed out in a row; reconnecting", self._timeouts)
                     self._timeouts = 0
                     self.close(expected=s)
-                raise SwitcherApiError(f"timeout waiting for 0x{cmd:04x}") from None
+                raise SwitcherConnectionError(f"timeout waiting for 0x{cmd:04x}") from None
             except OSError as err:
                 self.close(expected=s)
                 if cmd != 0x1343:
                     raise SwitcherApiError(f"delivery of 0x{cmd:04x} is uncertain") from err
                 _LOGGER.debug("request 0x%04x failed (%s); reconnecting", cmd, err)
-        raise SwitcherApiError(f"timeout waiting for 0x{cmd:04x}")
+        raise SwitcherConnectionError(f"timeout waiting for 0x{cmd:04x}")
 
     def ensure_listener(self) -> None:
         """Restart the listener if its thread died (it should not). Never touches
@@ -672,6 +676,10 @@ class SwitcherClient:
             self.close(expected=s)
 
     # -- high-level API ----------------------------------------------------------
+    def session_ready(self) -> bool:
+        """Whether the current account has a live authenticated cloud session."""
+        return bool(self.uid and self._ready.is_set() and not self._stopping.is_set())
+
     def get_devices(self) -> list[dict[str, Any]]:
         p = self.request(0x1343, b"", encrypted=True)
         if p["errcode"] != 0:

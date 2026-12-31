@@ -80,6 +80,11 @@ class SwitcherCloudEntity(CoordinatorEntity[SwitcherCloudCoordinator]):
         return self.coordinator.data.get(self._did) or {}
 
     @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        row = self._st()
+        return {key: row[key] for key in ("state_source", "control_mode") if key in row}
+
+    @property
     def available(self) -> bool:
         st = self.coordinator.data.get(self._did)
         return super().available and bool(st) and bool(st.get("online", True))
