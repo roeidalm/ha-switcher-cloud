@@ -25,3 +25,557 @@ turn_on_with_timer:
           min: 1
           max: 150
           unit_of_measurement: minutes
+
+list_invitations:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+
+respond_to_invitation:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    message_id:
+      required: true
+      selector:
+        text:
+    decision:
+      required: true
+      selector:
+        select:
+          translation_key: decision
+          options:
+            - accept
+            - decline
+
+manage_groups:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    action:
+      required: true
+      selector:
+        select:
+          translation_key: group_action
+          options:
+            - list_devices
+            - list
+            - create
+            - update
+            - delete
+    group_id:
+      selector:
+        text:
+    name:
+      selector:
+        text:
+    members:
+      selector:
+        object:
+          multiple: true
+          label_field: did
+          description_field: line_no
+          fields:
+            did:
+              label: DID
+              required: true
+              selector:
+                text:
+            line_no:
+              label: LineNo
+              required: true
+              selector:
+                text:
+    confirm:
+      default: false
+      selector:
+        boolean:
+
+breeze_assume_state:
+  target:
+    entity:
+      integration: switcher_cloud
+      domain: climate
+  fields:
+    assume_on:
+      required: true
+      selector:
+        boolean:
+
+breeze_turn_on_with_timer:
+  target:
+    entity:
+      integration: switcher_cloud
+      domain: climate
+  fields:
+    timer_minutes:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 1439
+          step: 1
+          mode: box
+          unit_of_measurement: minutes
+
+breeze_set_auto_off:
+  target:
+    entity:
+      integration: switcher_cloud
+      domain: climate
+  fields:
+    auto_off_minutes:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 1439
+          step: 1
+          mode: box
+          unit_of_measurement: minutes
+    confirm_disable:
+      default: false
+      selector:
+        boolean:
+
+manage_schedules:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text:
+    line_no:
+      default: 0
+      selector:
+        number:
+          mode: box
+          min: 0
+          max: 255
+          step: 1
+    action:
+      required: true
+      selector:
+        select:
+          translation_key: schedule_action
+          options:
+            - list
+            - create
+            - update
+            - delete
+    timer_id:
+      selector:
+        text:
+    start:
+      selector:
+        text:
+    end:
+      selector:
+        text:
+    days:
+      selector:
+        select:
+          multiple: true
+          translation_key: schedule_day
+          options:
+            - sun
+            - mon
+            - tue
+            - wed
+            - thu
+            - fri
+            - sat
+    enabled:
+      selector:
+        boolean:
+    value:
+      selector:
+        number:
+          mode: box
+          min: 0
+          max: 100
+          step: 1
+    ac_mode:
+      selector:
+        select:
+          options:
+            - auto
+            - cool
+            - heat
+            - dry
+            - fan
+    ac_temperature:
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+          step: 1
+    ac_fan:
+      selector:
+        select:
+          options:
+            - auto
+            - low
+            - medium
+            - high
+    confirm:
+      default: false
+      selector:
+        boolean:
+
+device_notifications:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text:
+    event:
+      selector:
+        select:
+          translation_key: notice
+          options:
+            - "on"
+            - "off"
+            - peak_temperature
+            - zero_current
+            - up
+            - down
+    enabled:
+      selector:
+        boolean:
+
+firmware_info:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text:
+    check_latest:
+      default: false
+      selector:
+        boolean:
+    read_publication_date:
+      default: false
+      selector:
+        boolean:
+
+get_history:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text:
+    line_no:
+      selector:
+        text:
+    source:
+      default: switcher
+      selector:
+        select:
+          translation_key: history_source
+          options:
+            - switcher
+            - home_assistant
+    start_date:
+      selector:
+        date:
+    end_date:
+      selector:
+        date:
+    page:
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 10000
+          mode: box
+          step: 1
+
+get_cost_report:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text:
+    line_no:
+      selector:
+        text:
+    source:
+      default: switcher
+      selector:
+        select:
+          translation_key: history_source
+          options:
+            - switcher
+            - home_assistant
+    start_date:
+      selector:
+        date:
+    end_date:
+      selector:
+        date:
+    tariff_ils_per_kwh:
+      selector:
+        number:
+          min: 0
+          max: 1000
+          mode: box
+          step: any
+          unit_of_measurement: ₪/kWh
+
+get_monthly_costs:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text:
+    line_no:
+      selector:
+        text:
+    source:
+      default: switcher
+      selector:
+        select:
+          translation_key: history_source
+          options:
+            - switcher
+            - home_assistant
+    start_date:
+      selector:
+        date:
+    end_date:
+      selector:
+        date:
+    tariff_ils_per_kwh:
+      selector:
+        number:
+          min: 0
+          max: 1000
+          mode: box
+          step: any
+          unit_of_measurement: ₪/kWh
+
+rename_device:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text:
+    line_no:
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 4
+          mode: box
+          step: 1
+    name:
+      required: true
+      selector:
+        text:
+
+device_indicators:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text:
+    line_no:
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 4
+          mode: box
+          step: 1
+    wifi_led:
+      selector:
+        boolean:
+    night_backlight:
+      selector:
+        boolean:
+
+heater_default_timer:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text:
+    minutes:
+      selector:
+        select:
+          options:
+            - "10"
+            - "20"
+            - "30"
+            - "60"
+    confirm:
+      default: false
+      selector:
+        boolean:
+
+linked_lights:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    action:
+      required: true
+      selector:
+        select:
+          translation_key: linked_lights_action
+          options:
+            - list
+            - available
+            - targets
+            - link
+            - unlink
+    did:
+      selector:
+        text:
+    line_no:
+      selector:
+        number:
+          min: 1
+          max: 4
+          mode: box
+          step: 1
+    linked_did:
+      selector:
+        text:
+    linked_line_no:
+      selector:
+        number:
+          min: 1
+          max: 4
+          mode: box
+          step: 1
+    link_id:
+      selector:
+        text:
+    confirm:
+      default: false
+      selector:
+        boolean:
+
+monthly_report_email:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    enabled:
+      selector:
+        boolean:
+    confirm:
+      default: false
+      selector:
+        boolean:
+
+light_auto_off:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text:
+    line_no:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 4
+          mode: box
+          step: 1
+    minutes:
+      selector:
+        number:
+          min: 0
+          max: 1439
+          mode: box
+          step: 1
+          unit_of_measurement: minutes
+    confirm_disable:
+      default: false
+      selector:
+        boolean:
+
+breeze_display_unit:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text:
+    unit:
+      selector:
+        select:
+          translation_key: breeze_display_unit
+          options:
+            - celsius
+            - fahrenheit

@@ -19,3 +19,18 @@ bps_*.md
 dash_home.json
 timer-ui-mock.html
 .venv-plain/
+
+dist/
+.ruff_cache/
+.pytest_cache/
+
+.venv-smoke/
+
+# Development credentials and private captures
+.env
+.env.*
+.private/
+*.pem
+*.key
+*.pcapng
+*.har

@@ -2,6 +2,8 @@
 from homeassistant.const import Platform
 
 DOMAIN = "switcher_cloud"
+CONF_HTTP_REPORTS = "allow_http_reports"
+
 PLATFORMS: list[Platform] = [
     Platform.SWITCH,
     Platform.WATER_HEATER,
@@ -9,6 +11,8 @@ PLATFORMS: list[Platform] = [
     Platform.COVER,
     Platform.LIGHT,
     Platform.NUMBER,
+    Platform.CLIMATE,
+    Platform.UPDATE,
 ]
 
 CONF_ACCOUNT = "account"

@@ -2,18 +2,19 @@
   "domain": "switcher_cloud",
   "name": "Switcher Cloud",
   "codeowners": [
-    "@shaulbarlev"
+    "@roeidalm"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/shaulbarlev/switcher-cloud",
+  "documentation": "https://github.com/roeidalm/ha-switcher-cloud",
   "integration_type": "hub",
-  "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/shaulbarlev/switcher-cloud/issues",
+  "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/roeidalm/ha-switcher-cloud/issues",
   "loggers": [
     "custom_components.switcher_cloud.api"
   ],
   "requirements": [
+    "aioswitcher>=6.8.0,<7",
     "pycryptodome>=3.23.0"
   ],
-  "version": "1.0.7"
+  "version": "1.2.0b2"
 }

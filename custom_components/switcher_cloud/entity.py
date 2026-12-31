@@ -15,6 +15,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import SwitcherCloudConfigEntry, SwitcherCloudCoordinator
 from .devices import MODEL_NAMES, VERIFIED, Family, next_seed
+from .firmware import display_version
 
 
 @callback
@@ -53,7 +54,7 @@ class SwitcherCloudEntity(CoordinatorEntity[SwitcherCloudCoordinator]):
         self._did = did
         st = coordinator.data[did]
         fam = Family(st.get("family", "unknown"))
-        model = MODEL_NAMES.get(fam, "Unknown device")
+        model = st.get("model") or MODEL_NAMES.get(fam, "Unknown device")
         if fam not in VERIFIED:
             model = f"{model} (unverified)"
         # Mix panels: one HA device per physical panel (lines share the DID);
@@ -68,7 +69,7 @@ class SwitcherCloudEntity(CoordinatorEntity[SwitcherCloudCoordinator]):
             manufacturer="Switcher",
             model=model,
             model_id=st.get("device_type"),
-            sw_version=st.get("firmware"),
+            sw_version=display_version(st.get("firmware")),
             connections=connections,
         )
         if fam is Family.MIX and st.get("line_no"):

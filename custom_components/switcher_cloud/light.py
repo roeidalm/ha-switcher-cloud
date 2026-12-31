@@ -1,7 +1,7 @@
 """Light platform.
 
 Two kinds:
-- Switcher Light SL01/SL02/SL03 and the light lines of Runner S11/S12 (mainType
+- Switcher Light SL01–SL04, Mini and the light lines of Runner S11/S12 (mainType
   0F, lineType 3): plain on/off, sub 0x0A with the line number, exactly the
   packet aioswitcher's set_light sends and the entity switcher_kis builds.
 - Ogemray colour lights (OgeLightModel, mainType 8): Switcher's app ships no UI
@@ -11,7 +11,7 @@ Two kinds:
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from homeassistant.components.light import (
     ATTR_BRIGHTNESS,
@@ -26,7 +26,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import SwitcherCloudConfigEntry, SwitcherCloudCoordinator
-from .devices import LIGHT_EFFECTS, Family, body_light_color, body_light_toggle, rgbwt_bytes
+from .devices import (
+    LIGHT_EFFECTS,
+    LIGHT_LINE,
+    Family,
+    body_light_color,
+    body_light_toggle,
+    rgbwt_bytes,
+)
 from .entity import SwitcherCloudEntity, async_add_new_devices
 
 PARALLEL_UPDATES = 0
@@ -48,7 +55,7 @@ async def async_setup_entry(
         fam = Family(st.get("family", "unknown"))
         if fam is Family.LIGHT:
             return [SwitcherCloudLight(coordinator, did)]
-        if fam is Family.MIX and st.get("line_type") != 12:
+        if fam is Family.MIX and st.get("line_type") == LIGHT_LINE:
             return [SwitcherCloudMixLight(coordinator, did)]
         return []
 
@@ -59,7 +66,7 @@ class SwitcherCloudMixLight(SwitcherCloudEntity, LightEntity):
     """On/off light line of an S11/S12/SL panel (OgeSPlugAfterPanS11Model)."""
 
     _attr_color_mode = ColorMode.ONOFF
-    _attr_supported_color_modes = {ColorMode.ONOFF}
+    _attr_supported_color_modes: ClassVar = {ColorMode.ONOFF}
 
     def __init__(self, coordinator: SwitcherCloudCoordinator, did: str) -> None:
         super().__init__(coordinator, did)
@@ -79,9 +86,9 @@ class SwitcherCloudMixLight(SwitcherCloudEntity, LightEntity):
 
 class SwitcherCloudLight(SwitcherCloudEntity, LightEntity):
     _attr_name = None
-    _attr_supported_color_modes = {ColorMode.RGB, ColorMode.COLOR_TEMP}
+    _attr_supported_color_modes: ClassVar = {ColorMode.RGB, ColorMode.COLOR_TEMP}
     _attr_supported_features = LightEntityFeature.EFFECT
-    _attr_effect_list = [n for n in LIGHT_EFFECTS.values() if n != "none"]
+    _attr_effect_list: ClassVar = [n for n in LIGHT_EFFECTS.values() if n != "none"]
     _attr_min_color_temp_kelvin = MIN_KELVIN
     _attr_max_color_temp_kelvin = MAX_KELVIN
 

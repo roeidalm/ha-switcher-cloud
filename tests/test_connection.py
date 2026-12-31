@@ -7,8 +7,10 @@ import struct
 import sys
 import threading
 import time
+from itertools import pairwise
 
-from test_devices import api, devices  # noqa: E402  (shared loader)
+import pytest
+from test_devices import api, devices
 
 LOGIN_OK = struct.pack("<ii", 0x1234, 42) + b"\x00" * 32
 
@@ -32,7 +34,7 @@ class FakeCloud(threading.Thread):
             try:
                 self.srv.settimeout(0.5)
                 conn, _ = self.srv.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
@@ -194,7 +196,7 @@ def test_refused_login_backs_off_and_recovers(monkeypatch):
             time.sleep(0.02)
         t = cloud.login_times
         assert len(t) >= 6, t
-        gaps = [b - a for a, b in zip(t, t[1:6])]
+        gaps = [b - a for a, b in pairwise(t[:6])]
         # 0.1, 0.2, 0.4, 0.4, 0.4 (+ connect overhead): grows, then capped
         assert gaps[0] < gaps[1] < gaps[2], gaps
         assert 0.35 < gaps[3] < 0.8 and 0.35 < gaps[4] < 0.8, gaps
@@ -305,7 +307,7 @@ def test_connect_timeout_does_not_kill_the_listener(monkeypatch):
     def flaky(*a, **kw):
         calls["n"] += 1
         if calls["n"] == 2:                      # the first reconnect
-            raise socket.timeout("timed out")
+            raise TimeoutError("timed out")
         return real(*a, **kw)
 
     monkeypatch.setattr(api.socket, "create_connection", flaky)
@@ -425,8 +427,8 @@ def test_session_dropped_by_the_coordinator_logs_in_again(monkeypatch):
 
 
 def test_stop_during_connect_closes_the_late_socket(monkeypatch):
-    # F2: stop_listener() while the thread is inside create_connection finds
-    # no socket; the one that connect() then logs in on must still be closed
+    # A connection that only finishes opening after unload must close
+    # before transmitting credentials.
     monkeypatch.setattr(api, "HEARTBEAT_INTERVAL", 0.3)
     srv = FakeCloud(dead_after_replies=10**6); srv.start()
     c = _client(srv.port)
@@ -446,7 +448,7 @@ def test_stop_during_connect_closes_the_late_socket(monkeypatch):
         go.set()
         c._listener.join(5)
         assert not c._listener.is_alive()
-        assert srv.logins == 1                   # it did log in after the stop
+        assert srv.logins == 0
         assert c._sock is None, "logged-in socket left open after stop"
     finally:
         go.set(); c.stop_listener(); srv.stop.set()
@@ -495,6 +497,104 @@ def test_reply_faster_than_the_sender_is_not_lost():
     c._ready.set()
     assert c.request(0x1343, b"", timeout=1)["body"] == b'{"DevList":[]}'
     assert c._pending == {}
+
+
+def test_delivery_uncertain_write_never_replayed():
+    class Broken(_ReplyingSock):
+        def sendall(self, pkt):
+            self.sent.append(pkt)
+            raise OSError("write interrupted")
+
+        def shutdown(self, _how):
+            pass
+
+        def close(self):
+            pass
+
+    c = _client(1)
+    c._listener = _Alive()
+    c._sock = sock = Broken(c)
+    c._ready.set()
+    with pytest.raises(api.SwitcherApiError, match="uncertain"):
+        c.request(0x0201, b"command", timeout=1)
+    assert len(sock.sent) == 1 and c._pending == {}
+    assert c._sock is None
+
+
+def test_stop_wakes_pending_request():
+    sent = threading.Event()
+
+    class Silent(_ReplyingSock):
+        def sendall(self, pkt):
+            sent.set()
+
+        def shutdown(self, _how):
+            pass
+
+        def close(self):
+            pass
+
+    c = _client(1)
+    c._listener = _Alive()
+    c._sock = Silent(c)
+    c._ready.set()
+    results = []
+
+    def query():
+        try:
+            c.get_devices()
+        except api.SwitcherApiError as err:
+            results.append(str(err))
+
+    thread = threading.Thread(target=query)
+    thread.start()
+    assert sent.wait(2)
+    c.stop_listener()
+    thread.join(1)
+    assert not thread.is_alive() and results == ["connection closed"]
+    assert c._pending == {}
+
+
+def test_old_session_cleanup_cannot_close_new_session():
+    import queue
+
+    c = _client(1)
+    c._sock = new = _ReplyingSock(c)
+    c._ready.set()
+    c._pending[1002] = pending = queue.Queue()
+    c.close(expected=_ReplyingSock(c))
+    c._discard_pending(1002, queue.Queue())
+    assert c._sock is new and c._ready.is_set()
+    assert c._pending[1002] is pending
+
+
+def test_stalled_partial_frame_is_not_an_idle_connection():
+    class Truncated:
+        def __init__(self, first):
+            self.first = first
+
+        def recv(self, count):
+            if self.first:
+                reply, self.first = self.first, None
+                return reply
+            raise TimeoutError()
+
+    c = _client(1)
+    for size in (3, 40):
+        c._sock = Truncated(api.build_packet(0x1343, b"data", 1, 0)[:size])
+        with pytest.raises(ConnectionError, match="timeout during"):
+            c._recv_packet()
+
+
+def test_invalid_device_list_is_not_a_revocation(monkeypatch):
+    c = _client(1)
+    reply = {"errcode": 0, "body": b'{"DevList":[]}'}
+    monkeypatch.setattr(c, "request", lambda *a, **kw: reply)
+    assert c.get_devices() == []
+    for body in (b"", b"not json", b'{"DevList":', b'{"DevList":true}', b'{}'):
+        reply["body"] = body
+        with pytest.raises(api.SwitcherApiError, match="device list"):
+            c.get_devices()
 
 
 def test_wall_clock_step_is_not_a_dead_session(monkeypatch):

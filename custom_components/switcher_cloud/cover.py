@@ -71,7 +71,7 @@ class SwitcherCloudCover(SwitcherCloudEntity, CoverEntity):
         return self._st().get("position")
 
     async def _go(self, position: int) -> None:
-        st = self._st()
+        st = self.coordinator.require_device(self._did, curtain=True)
         body = body_curtain_position(
             st["did_int"], self.coordinator.client.uid,
             self.coordinator.client.pwd_block(st.get("device_pwd") or ""),
@@ -90,7 +90,7 @@ class SwitcherCloudCover(SwitcherCloudEntity, CoverEntity):
         await self._go(int(kwargs[ATTR_POSITION]))
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
-        st = self._st()
+        st = self.coordinator.require_device(self._did, curtain=True)
         body = body_curtain_action(
             st["did_int"], self.coordinator.client.uid,
             self.coordinator.client.pwd_block(st.get("device_pwd") or ""),

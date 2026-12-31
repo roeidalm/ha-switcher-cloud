@@ -1,16 +1,36 @@
 """Switcher Cloud integration."""
-from __future__ import annotations
 
-import logging
+from __future__ import annotations
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import SwitcherCloudConfigEntry, SwitcherCloudCoordinator
 
-_LOGGER = logging.getLogger(__name__)
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    from .firmware import register_firmware
+    from .groups import register_groups
+    from .history import async_register_history_services
+    from .management import register_invitations
+    from .notifications import register_notifications
+    from .schedules import register_schedules
+    from .settings import register_settings
+
+    register_invitations(hass)
+    register_groups(hass)
+    register_schedules(hass)
+    register_notifications(hass)
+    register_firmware(hass)
+    register_settings(hass)
+    async_register_history_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntry) -> bool:
@@ -43,6 +63,4 @@ async def async_remove_config_entry_device(
     data = entry.runtime_data.data or {}
     # mix panel lines are keyed DID_Ln but share one device under the bare DID
     known = set(data) | {str(st.get("did")) for st in data.values()}
-    return not any(
-        ident[0] == DOMAIN and ident[1] in known for ident in device.identifiers
-    )
+    return not any(ident[0] == DOMAIN and ident[1] in known for ident in device.identifiers)

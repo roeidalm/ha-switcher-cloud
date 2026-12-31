@@ -16,10 +16,12 @@ Only the pwd block is encrypted; the body goes on the wire plaintext.
 
 DeviceType string in the 0x1343 JSON = "%02X%02X" % (mainType, subType)
 (DataParser0x1343: parseInt(substring(0,2),16), parseInt(substring(2,4),16)).
-Family dispatch mirrors OgeCommonDeviceModel.getNewInstance(mainType, subType).
+Dispatch is restricted to identified Switcher models. Ogemray's generic SDK
+also contains products whose commands are unverified for Switcher devices.
 """
 from __future__ import annotations
 
+import re
 import struct
 from dataclasses import dataclass
 from enum import Enum
@@ -33,14 +35,14 @@ class Family(str, Enum):
     CURTAIN = "curtain"            # OgeCurtainModel    (12/x)
     LIGHT = "light"                # OgeLightModel      (8/x)
     MIX = "mix"                    # OgeMixDeviceModel  (15/x) multi-line panels: plug/light lines + runner lines
-    AIRCON = "aircon"              # OgeAirConditionModel (14/x), not supported
+    AIRCON = "aircon"              # OgeAirConditionModel (14/1)
     UNKNOWN = "unknown"
 
 
 VERIFIED = {Family.ON_WALL}
 
-# Product names per DeviceType, from aioswitcher DeviceType (device/__init__.py)
-# plus the two models only the app knows. Anything else gets a family name.
+# Product names per DeviceType, from aioswitcher (device/__init__.py) and
+# the On Wall cloud capture. The iOS add-device menu also lists SL04.
 PRODUCTS = {
     "0321": "On Wall (S216)",
     "031F": "Heater",
@@ -60,7 +62,25 @@ PRODUCTS = {
     "0F05": "Light SL02",
     "0F08": "Light SL02 Mini",
     "0F06": "Light SL03",
+    "0F09": "Light SL04",
 }
+
+# Cloud LineNo is one-based. Order follows the circuit indices in
+# aioswitcher/device/tools.py. A shared panel can expose a subset of its
+# lines, so use the supplied row and never create controls for absent lines.
+LIGHT_LINE = 3
+CURTAIN_LINE = 12
+PANEL_LINES = {
+    "0F01": (LIGHT_LINE, LIGHT_LINE, CURTAIN_LINE),    # Runner S11
+    "0F02": (LIGHT_LINE, CURTAIN_LINE, CURTAIN_LINE),  # Runner S12
+    "0F04": (LIGHT_LINE,),
+    "0F05": (LIGHT_LINE,) * 2,
+    "0F06": (LIGHT_LINE,) * 3,
+    "0F07": (LIGHT_LINE,),
+    "0F08": (LIGHT_LINE,) * 2,
+    "0F09": (LIGHT_LINE,) * 4,
+}
+
 # aioswitcher DeviceCategory.WATER_HEATER plus the On Wall: these get a
 # water_heater entity. The Heater (031F) is aioswitcher's separate HEATER
 # category and switcher_kis gives it a plain switch, so it is not in here.
@@ -69,6 +89,17 @@ WATER_HEATER_TYPES = {"0321", "030B", "030F", "0317", "01A1", "01A7"}
 # water heaters plus the Heater. 01A8 (Power Plug) speaks the same
 # OgeSPlugModel protocol but is a plain outlet.
 TIMED_TYPES = WATER_HEATER_TYPES | {"031F"}
+
+_FAMILIES = {
+    **dict.fromkeys(WATER_HEATER_TYPES - {"0321"}, Family.PLUG),
+    "01A8": Family.PLUG,
+    "0321": Family.ON_WALL,
+    "031F": Family.BATH_HEATER,
+    "0C01": Family.CURTAIN,
+    "0C02": Family.CURTAIN,
+    "0E01": Family.AIRCON,
+    **dict.fromkeys(PANEL_LINES, Family.MIX),
+}
 
 # V2/Touch/V4/Mini accept an auto shutdown of 1 h to 23:59 only; aioswitcher's
 # timedelta_to_hexadecimal_seconds raises outside 3600..86340 and nothing
@@ -95,38 +126,37 @@ def auto_shutdown_valid(family: Family, seconds: int) -> bool:
     so 0 is rejected rather than sent as "unlimited"."""
     if family is Family.PLUG:
         lo, hi = PLUG_AUTO_SHUTDOWN_RANGE
-    else:
+    elif family is Family.ON_WALL:
         lo, hi = ON_WALL_AUTO_SHUTDOWN_RANGE
+    else:
+        return False
     return lo <= seconds <= hi
 
 
+def model_code(device_type: object) -> str | None:
+    """Only a full four-digit hexadecimal DeviceType is safe to display or dispatch."""
+    if isinstance(device_type, str) and re.fullmatch("[0-9a-fA-F]{4}", device_type):
+        return device_type.upper()
+    return None
+
+
 def classify(device_type: str) -> tuple[Family, int, int]:
-    """Return (family, mainType, subType) for a 0x1343 DeviceType string.
-    Mirrors OgeCommonDeviceModel.getNewInstance. (The Java 1/273 "socket" branch
-    is dead code: subType is a 2-hex-digit field, so 273 = 0x111 can never occur.)"""
-    try:
-        main, sub = int(device_type[0:2], 16), int(device_type[2:4], 16)
-    except (ValueError, TypeError, IndexError):
+    """Return (family, mainType, subType) for a 0x1343 DeviceType string."""
+    code = model_code(device_type)
+    if code is None:
         return Family.UNKNOWN, 0, 0
-    if main == 8:
-        return Family.LIGHT, main, sub
-    if main == 3 and sub == 31:
-        return Family.BATH_HEATER, main, sub
-    if main == 3 and sub == 33:
-        return Family.ON_WALL, main, sub
-    if (main == 3 and sub in (11, 15, 23)) or (main == 1 and sub in (161, 167, 168)):
-        return Family.PLUG, main, sub
-    if main in (1, 3):
-        return Family.SWITCH, main, sub
-    if main == 12:
-        return Family.CURTAIN, main, sub
-    if main == 14:
-        return Family.AIRCON, main, sub
-    if main == 15:
-        return Family.MIX, main, sub
-    return Family.UNKNOWN, main, sub
+    main, sub = bytes.fromhex(code)
+    return _FAMILIES.get(code, Family.UNKNOWN), main, sub
 
 
+def classify_line(device_type: str, line_no: int, line_type: int) -> tuple[Family, int, int]:
+    """Keep inconsistent or incomplete panel metadata read-only."""
+    family, main, sub = classify(device_type)
+    if family is Family.MIX:
+        lines = PANEL_LINES[device_type.upper()]
+        if not 1 <= line_no <= len(lines) or lines[line_no - 1] != line_type:
+            return Family.UNKNOWN, main, sub
+    return family, main, sub
 
 
 # ---- body builders -------------------------------------------------------------
@@ -253,6 +283,16 @@ def body_light_toggle(did: int, uid: int, pwd_block: bytes, on: bool, delay: int
     b = _head(did, uid, pwd_block, 0x08, 3)
     b += bytes([1 if on else 2]) + struct.pack("<H", delay & 0xFFFF)
     return bytes(b)
+
+
+def format_duration(seconds: int) -> str:
+    """0 -> "0 seconds", 61 -> "1 minute, 1 second", 1500 -> "25 minutes, 0 seconds"."""
+    seconds = max(0, int(seconds))
+    m, s = divmod(seconds, 60)
+    sec = f"{s} second" + ("" if s == 1 else "s")
+    if m == 0:
+        return sec
+    return f"{m} minute" + ("" if m == 1 else "s") + f", {sec}"
 
 
 def next_seed(device: int, local: int | None, on: bool, last_device: int | None,
@@ -447,13 +487,16 @@ def parse_bath_heater(b: bytes) -> State:
 
 def _parse_plug_line(b: bytes, o: int) -> State:
     """OgeSPlugModel.parse(f): switch u8, lasttime i32, opentime i32, autoclosing i32, isdelay u8 (14 B)."""
-    return State(on=b[o] == 1, lasttime=_u32(b, o + 1), secs_on=_u32(b, o + 5),
-                 autoclosing=_u32(b, o + 9), isdelay=b[o + 13])
+    remaining, elapsed, limit, mode = struct.unpack_from("<iiiB", b, o + 1)
+    return State(on=b[o] == 1 if b[o] in (0, 1) else None,
+                 lasttime=remaining, remaining=remaining if remaining >= 0 else None,
+                 secs_on=elapsed if elapsed >= 0 else None,
+                 autoclosing=limit if limit >= 0 else None, isdelay=mode)
 
 
 def parse_plug(b: bytes, line_no: int = 0) -> State:
     """OgeSPlugModel.parseWorkStatus (OgeSPlugModel.java:285-361):
-       65 B: wifi u8, per-line 16 B blocks @1/17/33 (lineNo 1..3)
+       65 B: wifi u8, per-line 16 B blocks @1/17/33/49 (lineNo 1..4)
        69 B: wifi u8, per-line 16 B blocks @1/17/33/49 (lineNo 1..4), trailing i32
        75 B: wifi u8, totalPowers i64@1, totalUsageTimes i32@9, currentPowers i64@13,
              then per-line blocks @21/37/53
@@ -466,7 +509,7 @@ def parse_plug(b: bytes, line_no: int = 0) -> State:
     n = len(b)
     if n in (65, 69, 75):
         base = 21 if n == 75 else 1
-        max_lines = 4 if n == 69 else 3
+        max_lines = 3 if n == 75 else 4
         ln = max(1, line_no)
         if ln > max_lines:
             return State(wifi=b[0])
@@ -490,9 +533,22 @@ def parse_mix_line(b: bytes, line_no: int, line_type: int) -> State:
     """OgeMixDeviceModel (main 15): one 0x1343 row per line sharing the DID.
     lineType 12 → curtain 8 B switchData block; else plug 16 B block
     (OgeSPlugAfterPanS11Model.java:316-334, OgeCurtainAfterPanS11Model.java:280-341)."""
-    if line_type == 12:
-        return parse_curtain(b, line_no)
-    return parse_plug(b, line_no)
+    # OGEDeviceMixPanModel.paraDeiviceModelOfGroupDevieListV3 reads Wi-Fi,
+    # then 16 bytes per line. Compact panels need only 17, 33 or 49 bytes.
+    if len(b) not in (17, 33, 49, 65, 69, 75) or not 1 <= line_no <= 4:
+        return State()
+    offset = (21 if len(b) == 75 else 1) + (line_no - 1) * 16
+    if offset + 16 > len(b):
+        return State()
+    if line_type == CURTAIN_LINE:
+        return parse_curtain(b[:1] + b[offset:offset + 16])
+    if line_type == LIGHT_LINE:
+        if len(b) == 75:
+            return parse_plug(b, line_no)
+        st = _parse_plug_line(b, offset)
+        st.wifi = b[0]
+        return st
+    return State()
 
 
 def parse_switch(b: bytes) -> State:
@@ -556,9 +612,20 @@ def parse_aircon(b: bytes) -> State:
     remote id at +9..+17), field-tested."""
     if len(b) < 17:
         return State()
-    return State(wifi=b[0], temperature=_u16(b, 1) / 10, on=b[3] == 1, mode=b[4],
-                 target_temp=b[5], fan=b[6] >> 4, swing=bool(b[6] & 0x0F),
-                 remote_id=b[9:17].decode("ascii", "replace").rstrip("\x00"))
+    st = State(wifi=b[0], temperature=_u16(b, 1) / 10,
+               on=b[3] == 1 if b[3] in (0, 1) else None, mode=b[4],
+               target_temp=b[5], fan=b[6] >> 4, swing=bool(b[6] & 0x0F),
+               remote_id=b[9:17].decode("ascii", "replace").rstrip("\x00"))
+    # iOS OGEDeviceIRMateModel reads the same offsets in its 32-byte status.
+    if len(b) in (30, 32):
+        remaining, elapsed, limit, st.isdelay = struct.unpack_from("<iiiB", b, 17)
+        if remaining >= 0:
+            st.lasttime = st.remaining = remaining
+        if elapsed >= 0:
+            st.secs_on = elapsed
+        if limit >= 0:
+            st.autoclosing = limit
+    return st
 
 
 PARSERS = {
@@ -590,6 +657,6 @@ MODEL_NAMES = {
     Family.CURTAIN: "Runner / shutter",
     Family.LIGHT: "Colour light",
     Family.MIX: "Runner / Light panel",
-    Family.AIRCON: "Breeze (sensor only)",
+    Family.AIRCON: "Breeze",
     Family.UNKNOWN: "Unknown device",
 }

@@ -183,7 +183,7 @@ async def test_confirm_gives_up_on_a_real_zero(hass, monkeypatch) -> None:
     """Thermostat open: 0 W is the truth; the wait is bounded."""
     import time
     t = time.monotonic()
-    coord, calls = await _confirm_run(hass, monkeypatch, [(True, 0)])
+    coord, _calls = await _confirm_run(hass, monkeypatch, [(True, 0)])
     assert time.monotonic() - t < 2
     assert coord.data[DID]["on"] is True and coord.data[DID]["power_raw"] == 0
 
@@ -229,7 +229,8 @@ async def test_refused_login_raises_a_repair_and_no_reset(hass) -> None:
 
 
 class _Coord:
-    run_hint: dict = {}
+    def __init__(self):
+        self.run_hint: dict = {}
 
 
 def _restart(clock, direction, now, shift_mono, shift_wall):

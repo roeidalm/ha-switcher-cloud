@@ -11,7 +11,8 @@ from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import config_validation as cv, entity_platform
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
@@ -165,7 +166,7 @@ class SwitcherCloudChildLock(SwitcherCloudEntity, SwitchEntity):
         return self._st().get("locked")
 
     async def _set(self, locked: bool) -> None:
-        st = self._st()
+        st = self.coordinator.require_device(self._did, curtain=True)
         body = body_curtain_lock(st["did_int"], self.coordinator.client.uid,
                                  self.coordinator.client.pwd_block(st.get("device_pwd") or ""),
                                  locked, st.get("line_no", 0))

@@ -1,4 +1,5 @@
-"""Diagnostics. Lets people with unverified device types share raw data in an issue."""
+"""Redacted account diagnostics, without inbox contents or raw device snapshots."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -8,7 +9,17 @@ from homeassistant.core import HomeAssistant
 
 from .coordinator import SwitcherCloudConfigEntry
 
-TO_REDACT = {"password", "account", "device_pwd", "dmac", "name", "did", "did_int"}
+TO_REDACT = {
+    "password",
+    "account",
+    "device_pwd",
+    "dmac",
+    "name",
+    "did",
+    "did_int",
+    "workstatus_hex",
+    "product_features",
+}
 
 
 async def async_get_config_entry_diagnostics(
@@ -26,10 +37,5 @@ async def async_get_config_entry_diagnostics(
             f"device_{i}": async_redact_data(st, TO_REDACT)
             for i, st in enumerate((coordinator.data or {}).values())
         },
-        "note": (
-            "DeviceType is main_type and sub_type as two hex bytes. Only the "
-            "on_wall family has been tested on real hardware. For any other "
-            "family, open an issue with this dump. A packet capture of the "
-            "official app controlling the device is what gets it verified."
-        ),
+        "note": "Model mapping is experimental. DeviceType is main_type and sub_type as two hex bytes.",
     }

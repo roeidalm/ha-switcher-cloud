@@ -1,0 +1,48 @@
+# Firmware checks
+
+Switcher Cloud displays the installed firmware in Home Assistant device information whenever the account supplies a recognizable version. An administrator can use **Developer tools → Actions → Switcher Cloud → Check firmware** to read the current account snapshot and request additional metadata. Get the numeric DID from `switcher_cloud.manage_groups` with `action: list_devices`. Use the physical device's DID even when only one panel line is shared.
+
+```yaml
+action: switcher_cloud.firmware_info
+data:
+  config_entry_id: YOUR_SWITCHER_ENTRY
+  did: "123456"
+  check_latest: true
+  read_publication_date: true
+```
+
+**Treat the catalog as advisory.** The version endpoint uses unauthenticated HTTP. A network intermediary could change the response, including its hash. The lookup sends only the model key, image type and fixed catalog filters. The action returns `catalog_authenticated: false` when a catalog version is available. Do not base installation decisions solely on this check.
+
+Both flags default to false. The action requires an accessible online device. It performs no firmware writes. There is no automatic catalog traffic.
+
+- `installed_version` comes from the device list. A missing or unrecognized version produces `null`.
+- `read_publication_date` requests the date of the **installed** firmware. It is independent of the catalog. `publication_date_status` can be `reported`, `not_requested`, `unavailable` for an unrecognized or missing date, or `failed` for a communication failure. Device support varies.
+- `check_latest` refreshes the read-only HA update entity for models below. `catalog_status` can be `checked`, `cached`, `not_requested`, `failed`, or `unsupported`. A successful check shares only the version string within this account for the same model for up to 24 hours. A failed catalog query clears the cached result. Reloading the integration also clears it.
+- `update_available` is `null` and the HA update state is unknown unless both versions are available. In particular, a failed check cannot establish that firmware is current. The action reports the version comparison independently of any update the user has skipped in HA.
+
+These public metadata lookups returned HTTP 200 and JSON on 2026-12-31. These are the observed version strings at that time. HA removes leading zeroes from the major component when displaying the catalog version.
+
+| Device | DeviceType | Catalog key | Version used | Observed HTTP response |
+| --- | --- | --- | --- | --- |
+| V2 Qualcomm | `01A1` | `S201_2.5` | Type 0 | `72.36` |
+| V2 ESP | `01A7` | `S202_2.5` | Type 1 | `03.21` |
+| Power Plug | `01A8` | `S203_2.5` | Type 1 | `05.03` |
+| Touch | `030B` | `S204_2.5` | Type 1 | `01.51` |
+
+**Installation requires a local connection in the observed iOS flow.** The integration does not advertise installation, serve images, download binaries, or send update commands. The phone in the app's update flow must be reachable from the device. A cloud connection by itself does not provide that path. No catalog mapping was identified in this flow for other models, including Mini, V4, On Wall, Heater, Breeze, Runner, or Light.
+
+## Static evidence and test scope
+
+The [REA investigation](verification.md) describes the iOS 2.59 artifact and supplementary Apple disassembly. The following offsets refer to that same annotated local image. The public catalog responses above were checked separately. No firmware image was fetched. The date read has been tested with fixtures, and installation was not attempted.
+
+| Observation | Evidence |
+| --- | --- |
+| Installed version | `OGEDeviceModel.paraDeiviceModelOfGroupDevieListV3` reads `FirmwareVersion` at `0x100237504`. The two hex bytes become decimal major and minor components with the minor padded to two places. For instance `0110` renders as `1.16`. |
+| Publication date | `OGEAPIGetFirmwarePublicDateRequest.getSendData` at `0x1000799a4` reads one device parameter, `0x0113`, via `0x0E02` with DID relevance. The response handler at `0x100331044` reads a UTF-8 string with null padding. |
+| Service selection | `OGESmartSDK.serializServiceConfigNode` at `0x10029e310` selects the `PAPIMDS` service's external URL for this operation. |
+| Catalog | `FirmwareInfoCache.checkFirmwareVersionWitType` at `0x1003b7a84` selects the catalog key and type. The GET at `0x1003b7bc8` uses `getFirmwareVersion` with `version=0`, the key, the type and `Status=1`. The result must supply `version` and `hashValue`. Only the version is exposed. |
+| Version comparison | `AdditionalSettingsViewController` at `0x1002c7e18`–`0x1002c8580` selects the first image's version for dual-image products. `compareVersion:to:` at `0x1002c8864` compares numeric components. |
+| Other products | The V4 branch at `0x1002c831c`–`0x1002c8388` reads direction. The NoDirection and BathHeater settings controllers repeat the same four comparisons. Panel and Breeze settings display the installed version. |
+| Local transfer | `updateFirmwareTap` at `0x1002c5c1c` checks `isLocal` and displays `DeviceNotLocal` on failure. `startTransmitFirmware` at `0x1002c6444` opens a phone-side TFTP server and dispatches only the four products above. |
+
+The fixtures in `tests/test_firmware.py` cover all identified product codes, sharing, panel lines, HA entity lifecycle, catalog selection, invalid responses, cache expiry, access loss, and version changes during a request.

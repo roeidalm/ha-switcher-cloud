@@ -1,11 +1,15 @@
-"""Regression tests for the ONLY hardware-verified protocol path (On Wall / S216).
+"""Protocol regression tests and synthetic device coverage.
 
-Run:  python -m pytest tests/  (no Home Assistant needed, devices.py is pure Python)
+The upstream project verified On Wall on hardware. Other models use synthetic data.
+The platform check skips itself without Home Assistant.
 """
+import base64
 import importlib.util
 import struct
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1] / "custom_components" / "switcher_cloud"
 
@@ -73,6 +77,151 @@ def test_classify():
     assert devices.classify("031F")[0] is devices.Family.BATH_HEATER
     assert devices.classify("0C01")[0] is devices.Family.CURTAIN
     assert devices.classify("zz")[0] is devices.Family.UNKNOWN
+
+
+@pytest.mark.parametrize(("family", "codes"), [
+    (devices.Family.ON_WALL, ["0321"]),
+    (devices.Family.BATH_HEATER, ["031F"]),
+    (devices.Family.PLUG, ["01A1", "01A7", "01A8", "030B", "030F", "0317"]),
+    (devices.Family.CURTAIN, ["0C01", "0C02"]),
+    (devices.Family.AIRCON, ["0E01"]),
+    (devices.Family.MIX, ["0F01", "0F02", "0F04", "0F05", "0F06", "0F07", "0F08", "0F09"]),
+])
+def test_known_switcher_models(family, codes):
+    for code in codes:
+        assert devices.classify(code.lower()) == (family, int(code[:2], 16), int(code[-2:], 16))
+        assert devices.product_name(code.lower(), family) == devices.PRODUCTS[code]
+
+
+@pytest.mark.parametrize("code", ["01FF", "03FF", "0801", "0CFF", "0EFF", "0F03", "0FFF", "FFFF"])
+def test_unknown_variants_are_read_only(code):
+    family, main, sub = devices.classify_line(code, 1, 3)
+    assert family is devices.Family.UNKNOWN
+    assert (main, sub) == (int(code[:2], 16), int(code[-2:], 16))
+    assert family not in devices.PARSERS and family not in devices.SWITCHABLE
+    assert not devices.auto_shutdown_valid(family, 7200)
+    assert not devices.is_water_heater(code) and not devices.is_timed(code)
+
+
+@pytest.mark.parametrize("code", ["0321-tail", "0F1", " 321", "0C+1", "０３２１", None, 321])
+def test_bad_device_type_never_matches_a_valid_prefix(code):
+    assert devices.model_code(code) is None
+    assert devices.classify(code) == (devices.Family.UNKNOWN, 0, 0)
+
+
+@pytest.mark.parametrize(("code", "roles"), [
+    ("0F01", [3, 3, 12]),
+    ("0F02", [3, 12, 12]),
+    ("0F04", [3]),
+    ("0F05", [3, 3]),
+    ("0F06", [3, 3, 3]),
+    ("0F07", [3]),
+    ("0F08", [3, 3]),
+    ("0F09", [3, 3, 3, 3]),
+])
+def test_panel_requires_consistent_one_based_line_metadata(code, roles):
+    for line, role in enumerate(roles, 1):
+        assert devices.classify_line(code, line, role)[0] is devices.Family.MIX
+        for wrong in (0, 12 if role == 3 else 3):
+            assert devices.classify_line(code, line, wrong)[0] is devices.Family.UNKNOWN
+    for outside in (-1, 0, len(roles) + 1):
+        assert devices.classify_line(code, outside, roles[0])[0] is devices.Family.UNKNOWN
+
+
+@pytest.mark.parametrize("length", [65, 69])
+def test_sl04_fourth_circuit_is_independent(length):
+    status = bytearray(length)
+    status[49] = 1
+    assert devices.product_name("0f09", devices.Family.MIX) == "Light SL04"
+    assert [devices.parse_mix_line(status, n, 3).on for n in range(1, 5)] == [
+        False, False, False, True
+    ]
+    body = devices.body_plug(1, 2, bytes(32), False, line_no=4)
+    assert body[40:] == bytes.fromhex("0a0600040000000000")
+    assert devices.parse_mix_line(status, 0, 3).on is None
+    assert devices.parse_mix_line(status, 4, 99).on is None
+    assert devices.parse_mix_line(status[:64], 4, 3).on is None
+    assert devices.parse_mix_line(bytes(75), 4, 3).on is None
+
+
+@pytest.mark.parametrize("line", [1, 2, 3, 4])
+def test_compact_panel_status(line):
+    status = bytes([50]) + bytes((line - 1) * 16) + struct.pack("<BiiiBxx", 1, 900, 54, 7200, 1)
+    st = devices.parse_mix_line(status, line, 3)
+    assert st.on and st.wifi == 50
+    assert (st.remaining, st.secs_on, st.autoclosing, st.isdelay) == (900, 54, 7200, 1)
+    assert devices.parse_mix_line(status, line + 1, 3).on is None
+    curtain = status[:-16] + bytes([65, 1, 1]) + bytes(13)
+    st = devices.parse_mix_line(curtain, line, 12)
+    assert st.position == 65 and st.locked and st.moving_up
+
+
+def test_panel_entities_and_unsupported_sensor(monkeypatch):
+    """Only shared circuits become entities. An unknown model stays visible offline."""
+    pytest.importorskip("homeassistant")
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from homeassistant.const import EntityCategory
+
+    from custom_components.switcher_cloud import cover, light, number, sensor
+    from custom_components.switcher_cloud.api import SwitcherClient
+    from custom_components.switcher_cloud.coordinator import SwitcherCloudCoordinator
+
+    status = bytearray(65)
+    status[49] = 1
+    status[33] = 47
+    payload = base64.b64encode(status).decode()
+    rows = [
+        {"DeviceType": "0f09", "DID": 42, "LineNo": 4, "LineType": 3},
+        {"DeviceType": "0F01", "DID": 43, "LineNo": 3, "LineType": 12},
+        {"DeviceType": "0F01", "DID": 43, "LineNo": 1, "LineType": 3},
+        {"DeviceType": "0F01", "DID": 43, "LineNo": 2, "LineType": 12},  # contradictory
+        {"DeviceType": "03fe", "DID": 44, "OnlineStatus": 0},
+    ]
+    entry = Mock()
+    entry.runtime_data.data = {
+        SwitcherClient.state_key(row): SwitcherClient.device_state(
+            {"OnlineStatus": 1, "WorkStatus": payload, **row}
+        )
+        for row in rows
+    }
+    entry.runtime_data.last_update_success = True
+    monkeypatch.setattr(sensor, "_migrate_power_sensors", Mock())
+    lights, covers, sensors, numbers = [], [], [], []
+
+    async def setup():
+        await light.async_setup_entry(Mock(), entry, lights.extend)
+        await cover.async_setup_entry(Mock(), entry, covers.extend)
+        await sensor.async_setup_entry(Mock(), entry, sensors.extend)
+        await number.async_setup_entry(Mock(), entry, numbers.extend)
+
+        co = entry.runtime_data
+        co.require_device.return_value = co.data["42_L4"]
+        co._command_locks = {}
+        co.run_hint = {}
+        co.client.uid = 8
+        co.client.pwd_block.return_value = bytes(32)
+        co._send_and_confirm = AsyncMock()
+        await SwitcherCloudCoordinator._set_switch(co, "42_L4", True, None, 600)
+        args, kwargs = co._send_and_confirm.await_args
+        assert args[1][40:] == bytes.fromhex("0a0600040158020000")
+        assert kwargs["relation_did"] == 42
+
+    # Leave the Home Assistant pytest plugin's event loop in place.
+    with asyncio.Runner(loop_factory=asyncio.new_event_loop) as runner:
+        runner.run(setup())
+    assert [e.is_on for e in lights] == [True, False]
+    assert [e.current_cover_position for e in covers] == [47]
+    assert [e.translation_key for e in numbers] == ["line_run_timer"] * 2
+    assert numbers[0].native_max_value == 1439
+    assert numbers[0].translation_placeholders == {"n": "4"}
+    assert [e.translation_key for e in sensors[:2]] == ["line_time_remaining", "line_time_on"]
+    diagnostics = [e for e in sensors if e.translation_key == "unsupported_model"]
+    assert [e.native_value for e in diagnostics] == ["0F01", "03FE"]
+    assert all(e.available and e.entity_category == EntityCategory.DIAGNOSTIC for e in diagnostics)
+    entry.runtime_data.last_update_success = False
+    assert all(not e.available for e in diagnostics)
 
 
 def test_other_bodies_have_app_sizes():
@@ -280,6 +429,17 @@ def test_breeze_workstatus_matches_aioswitcher_thermostat_parser():
     assert st.fan == 3 and st.swing is True and st.remote_id == "ELEC7022"
 
 
+def test_breeze_timers_and_unknown_power():
+    prefix = bytes([50]) + struct.pack("<H", 235) + bytes([1, 4, 24, 0x31, 0, 0]) + b"ELEC7022"
+    b = prefix + struct.pack("<iiiB", 300, 600, 1800, 1)
+    st = devices.parse_aircon(b)
+    assert (st.remaining, st.secs_on, st.autoclosing, st.isdelay) == (300, 600, 1800, 1)
+    assert devices.parse_aircon(b[:3] + b"\xff" + b[4:]).on is None
+    assert devices.parse_aircon(b + bytes(2)) == st
+    assert devices.parse_aircon(b[:-1]).remaining is None
+    assert devices.parse_aircon(prefix + bytes([255] * 13)).remaining is None
+
+
 def test_product_table_and_boilers():
     assert devices.classify("030B")[0] is devices.Family.PLUG          # Touch speaks OgeSPlugModel
     assert devices.product_name("030b", devices.Family.PLUG) == "Touch"
@@ -304,14 +464,7 @@ def test_auto_shutdown_range_by_family():
 
 
 def test_format_duration():
-    # sensor.py imports Home Assistant, which the tests do not have; lift the
-    # pure helper out of the source instead
-    import pathlib
-    src = (pathlib.Path(__file__).parent.parent / "custom_components/switcher_cloud/sensor.py").read_text()
-    start = src.index("def format_duration"); end = src.index("\n\n\n", start)
-    ns = {}
-    exec(src[start:end], ns)
-    f = ns["format_duration"]
+    f = devices.format_duration
     assert f(0) == "0 seconds"
     assert f(1) == "1 second"
     assert f(61) == "1 minute, 1 second"

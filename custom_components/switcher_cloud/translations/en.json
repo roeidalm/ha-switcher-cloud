@@ -3,37 +3,62 @@
     "step": {
       "user": {
         "title": "Switcher Cloud",
-        "description": "Log in with your Switcher Smart Home app account.",
+        "description": "Connect a Switcher account to control its devices over the internet.",
+        "menu_options": {
+          "login": "Sign in",
+          "register": "Create an account (experimental)"
+        }
+      },
+      "login": {
+        "title": "Sign in to Switcher",
+        "description": "After signing in, choose Configure → Invitations to review a shared device. Switcher uses a connection without TLS. Use a unique password. Home Assistant stores these credentials in its configuration.",
         "data": {
           "email": "Email",
           "password": "Password"
-        },
-        "data_description": {
-          "email": "The email address used to sign in to the Switcher app.",
-          "password": "The password of that account."
         }
       },
-      "reauth_confirm": {
-        "title": "Re-authenticate Switcher Cloud",
-        "description": "Enter the new password for {email}.",
+      "register": {
+        "title": "Create an account in Israel",
+        "description": "Submitting creates a Switcher account. Read the [Terms of use](https://switcher.co.il/תנאי-שימוש-באתר/) and [privacy policy](https://switcher.co.il/privacy-policy/). Switcher uses a connection without TLS. Use a unique password. Home Assistant stores these credentials in its configuration.",
         "data": {
-          "password": "Password"
+          "email": "Email",
+          "nickname": "Display name",
+          "password": "Password",
+          "agree": "I accept Switcher’s terms of use and privacy policy"
         },
         "data_description": {
-          "password": "The new password of the Switcher app account."
+          "password": "Use 6 to 12 characters.",
+          "nickname": "This name appears in device history."
+        }
+      },
+      "activate": {
+        "title": "Verify your email",
+        "description": "Check {email} for the Switcher activation link. After activation, continue to sign in."
+      },
+      "reauth_confirm": {
+        "title": "Sign in again",
+        "description": "Enter the current password for {email}.",
+        "data": {
+          "password": "Password"
         }
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to the Switcher cloud",
       "invalid_auth": "Invalid email or password",
-      "too_long": "Email and password must be at most 32 characters (a limit of the Switcher protocol)",
-      "unknown": "Unexpected error"
+      "too_long": "Email and password must each fit in 32 UTF-8 bytes.",
+      "unknown": "Unexpected error",
+      "terms_required": "Accept the terms to create an account.",
+      "invalid_email": "Enter a valid email of at most 32 bytes.",
+      "nickname": "Use a name of 1 to 10 characters, up to 32 bytes.",
+      "password_length": "Use 6 to 12 characters and at most 32 bytes."
     },
     "abort": {
       "already_configured": "This Switcher account is already configured",
       "reauth_successful": "Re-authentication was successful",
-      "wrong_account": "The password belongs to a different Switcher account"
+      "wrong_account": "The password belongs to a different Switcher account",
+      "rejected": "Switcher declined the request with code {code}.",
+      "registration_uncertain": "No confirmation. Check for an activation email before trying again."
     }
   },
   "entity": {
@@ -77,6 +102,15 @@
       },
       "time_on": {
         "name": "Time on"
+      },
+      "unsupported_model": {
+        "name": "Unsupported model"
+      },
+      "line_time_on": {
+        "name": "Line {n} time on"
+      },
+      "line_time_remaining": {
+        "name": "Line {n} remaining time"
       }
     },
     "water_heater": {
@@ -94,23 +128,31 @@
       },
       "auto_shutdown": {
         "name": "Auto shutdown"
+      },
+      "line_run_timer": {
+        "name": "Line {n} run timer"
       }
     },
     "light": {
       "line": {
         "name": "Line {n}"
       }
+    },
+    "update": {
+      "firmware": {
+        "name": "Firmware"
+      }
     }
   },
   "exceptions": {
     "device_unavailable": {
-      "message": "The device is no longer in your Switcher account."
+      "message": "The device is offline or no longer accessible to this account."
     },
     "unsupported": {
       "message": "On/off is not supported for {family} devices yet."
     },
     "command_failed": {
-      "message": "The Switcher cloud rejected the command: {error}"
+      "message": "Could not confirm the Switcher command. {error}"
     },
     "invalid_auth": {
       "message": "The Switcher cloud rejected the saved password. Re-authenticate the integration."
@@ -123,6 +165,81 @@
     },
     "no_auto_off": {
       "message": "This device has no auto shutdown setting that can be written."
+    },
+    "stale": {
+      "message": "This selection is no longer available. Refresh and choose again."
+    },
+    "account_failed": {
+      "message": "No confirmation from Switcher. Check the current state before retrying."
+    },
+    "account_unavailable": {
+      "message": "The account is unavailable. Check the connection and sign-in."
+    },
+    "breeze_unsupported": {
+      "message": "Check the paired Breeze remote, current mode, target temperature and timer limit. This setting is unavailable."
+    },
+    "group_fields": {
+      "message": "For create or update, supply a name and the full ordered list of unique devices and lines. Use a group ID only for update or delete."
+    },
+    "group_confirm": {
+      "message": "Check the current group members, then confirm the replacement, device move or deletion."
+    },
+    "group_duplicate": {
+      "message": "A group with this name already exists. Choose another name."
+    },
+    "breeze_disable": {
+      "message": "Confirm that you want to disable Breeze auto-off before setting the limit to zero."
+    },
+    "schedule_fields": {
+      "message": "Check the schedule fields and target. New boiler and heater schedules require both start and end."
+    },
+    "schedule_confirm": {
+      "message": "Check the current device schedules and confirm the change."
+    },
+    "schedule_failed": {
+      "message": "Could not verify device schedules. Read the list again before retrying a change."
+    },
+    "history_device": {
+      "message": "Select a device and circuit currently available to this Switcher account."
+    },
+    "history_dates": {
+      "message": "Select a valid range from 1970 through today, with the start on or before the end."
+    },
+    "history_no_cost": {
+      "message": "Switcher offers costs for plugs, heaters and complete lighting panels. Select a supported device with access to every circuit."
+    },
+    "history_invalid_response": {
+      "message": "Switcher returned an invalid report. Try another date range."
+    },
+    "history_recorder": {
+      "message": "Check that Recorder and the selected Switcher entity are enabled. Local cost estimates need a power sensor."
+    },
+    "history_tariff": {
+      "message": "Supply an electricity tariff in ILS per kWh only when estimating from Home Assistant data."
+    },
+    "history_months": {
+      "message": "Select at most 12 calendar months per monthly report."
+    },
+    "settings_target": {
+      "message": "Select a supported device that you own and check the line number."
+    },
+    "settings_confirm": {
+      "message": "Check the selected devices and confirm the change."
+    },
+    "link_fields": {
+      "message": "To find targets, enter the main device and line. To link, also enter the second device and line. To unlink, supply only the link ID."
+    },
+    "report_email_confirm": {
+      "message": "Confirm the change to monthly report delivery for this Switcher account."
+    },
+    "report_email_unavailable": {
+      "message": "Switcher did not offer a monthly email report setting for this account."
+    },
+    "light_disable": {
+      "message": "Confirm that you want to disable automatic shutdown on this light channel."
+    },
+    "http_reports_disabled": {
+      "message": "Unencrypted report requests are disabled. Select Home Assistant as the source where available, or review Cloud report privacy under Configure."
     }
   },
   "services": {
@@ -145,12 +262,623 @@
           "description": "Duration to turn on the Switcher."
         }
       }
+    },
+    "list_invitations": {
+      "name": "List pending invitations",
+      "description": "Return the account’s pending device invitations without accepting any.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        }
+      }
+    },
+    "respond_to_invitation": {
+      "name": "Respond to an invitation",
+      "description": "Accept or decline a pending invitation by its message ID.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "message_id": {
+          "name": "Message ID"
+        },
+        "decision": {
+          "name": "Decision"
+        }
+      }
+    },
+    "manage_groups": {
+      "name": "Manage Switcher groups",
+      "description": "List devices or groups, or change an account group. Use the list actions to find IDs and circuit numbers before making changes.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "action": {
+          "name": "Action"
+        },
+        "group_id": {
+          "name": "Group ID",
+          "description": "Required only when replacing or deleting a group."
+        },
+        "name": {
+          "name": "Group name",
+          "description": "Use up to 32 UTF-8 bytes when creating or replacing a group."
+        },
+        "members": {
+          "name": "Devices in order",
+          "description": "Supply the full list when creating or replacing a group. Copy each did and line_no from the device list. Use 0 for an unnumbered device."
+        },
+        "confirm": {
+          "name": "Confirm changes",
+          "description": "Required to replace a group, move devices from another group or delete a group."
+        }
+      }
+    },
+    "breeze_assume_state": {
+      "name": "Sync Breeze power state",
+      "description": "Tell Breeze whether the AC is running without transmitting IR. Use after operating the AC with another remote.",
+      "fields": {
+        "assume_on": {
+          "name": "AC is on"
+        }
+      }
+    },
+    "breeze_turn_on_with_timer": {
+      "name": "Start Breeze with a timer",
+      "description": "Use the current AC settings or update the timer if already on. The timer cannot exceed the device's auto-off limit.",
+      "fields": {
+        "timer_minutes": {
+          "name": "Duration in minutes"
+        }
+      }
+    },
+    "breeze_set_auto_off": {
+      "name": "Set Breeze auto-off",
+      "description": "Change the default time limit for future AC sessions.",
+      "fields": {
+        "auto_off_minutes": {
+          "name": "Limit in minutes",
+          "description": "Choose 60–1439 minutes, or 0 to disable with confirmation."
+        },
+        "confirm_disable": {
+          "name": "Allow the AC to run without a time limit"
+        }
+      }
+    },
+    "manage_schedules": {
+      "name": "Manage device schedules",
+      "description": "Manage device schedules. Breeze uses its paired remote and preserves the signal unless a new target is specified. Results use UTC.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID",
+          "description": "Find the DID and line number with Manage Switcher groups → List devices."
+        },
+        "line_no": {
+          "name": "Line number",
+          "description": "Use the exact line number on a panel and 0 for a standalone device."
+        },
+        "action": {
+          "name": "Action"
+        },
+        "timer_id": {
+          "name": "Schedule ID",
+          "description": "Required only for updating or deleting a schedule. Read the list first."
+        },
+        "start": {
+          "name": "Start",
+          "description": "Use a future date and time with UTC offset, such as 2030-01-02T07:30+02:00."
+        },
+        "end": {
+          "name": "End",
+          "description": "Required for a new boiler or heater schedule. Use the same format as the start."
+        },
+        "days": {
+          "name": "Repeat on",
+          "description": "Use an empty list for a single occurrence. Omit this field to keep the repeat pattern on updates."
+        },
+        "enabled": {
+          "name": "Enabled"
+        },
+        "value": {
+          "name": "Target",
+          "description": "Use 0 or 1 for plugs, lights and Breeze. Use the opening percentage for shutters."
+        },
+        "confirm": {
+          "name": "Confirm changes",
+          "description": "Required when creating, updating or deleting device schedules."
+        },
+        "ac_fan": {
+          "name": "Breeze fan"
+        },
+        "ac_mode": {
+          "name": "Breeze mode"
+        },
+        "ac_temperature": {
+          "name": "Breeze target (°C)"
+        }
+      }
+    },
+    "device_notifications": {
+      "name": "Switcher notification settings",
+      "description": "Supply only the account and device to read settings, or choose a listed event and its new setting. These are Switcher push preferences. For alerts in HA use entity state automations.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Account"
+        },
+        "did": {
+          "name": "Device ID"
+        },
+        "event": {
+          "name": "Event"
+        },
+        "enabled": {
+          "name": "Receive alerts"
+        }
+      }
+    },
+    "firmware_info": {
+      "name": "Check firmware",
+      "description": "Read the installed version. The Switcher catalog covers V2, Power Plug and Touch. Installation requires a local connection in the app.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID",
+          "description": "Use the numeric DID from Manage groups → List devices. A panel has one firmware version for all its lines."
+        },
+        "check_latest": {
+          "name": "Check the Switcher catalog",
+          "description": "Fetch public version information over unauthenticated HTTP. The result is advisory. A missing version means availability is unknown."
+        },
+        "read_publication_date": {
+          "name": "Read publication date from device",
+          "description": "Request the publication date of the installed firmware. Some devices do not report a date."
+        }
+      }
+    },
+    "get_history": {
+      "name": "Device history",
+      "description": "Read a page of 20 control records from Switcher, or recorded Home Assistant state changes. The default range is 90 days.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID",
+          "description": "Copy the decimal DID from Manage Switcher groups → List devices."
+        },
+        "line_no": {
+          "name": "Circuit number",
+          "description": "For panels, copy the LineNo of the shared circuit. Leave blank for other devices."
+        },
+        "source": {
+          "name": "Data source",
+          "description": "Home Assistant only includes retained Recorder data."
+        },
+        "start_date": {
+          "name": "Start date",
+          "description": "Inclusive, in Home Assistant’s time zone."
+        },
+        "end_date": {
+          "name": "End date",
+          "description": "Inclusive. Defaults to today."
+        },
+        "page": {
+          "name": "Page"
+        }
+      }
+    },
+    "get_cost_report": {
+      "name": "Electricity cost report",
+      "description": "Get Switcher’s cost and run time, or estimate cost from recorded power samples and a fixed tariff. The default range is seven days. Switcher reports cover the whole device.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID",
+          "description": "Copy the decimal DID from Manage Switcher groups → List devices."
+        },
+        "line_no": {
+          "name": "Circuit number",
+          "description": "For panels, copy the LineNo of the shared circuit. Leave blank for other devices."
+        },
+        "source": {
+          "name": "Data source",
+          "description": "Home Assistant only includes retained Recorder data."
+        },
+        "start_date": {
+          "name": "Start date",
+          "description": "Inclusive, in Home Assistant’s time zone."
+        },
+        "end_date": {
+          "name": "End date",
+          "description": "Inclusive. Defaults to today."
+        },
+        "tariff_ils_per_kwh": {
+          "name": "Tariff in ILS per kWh",
+          "description": "Required only for Home Assistant estimates. Enter shekels, not agorot."
+        }
+      }
+    },
+    "get_monthly_costs": {
+      "name": "Monthly electricity costs",
+      "description": "Compare device costs from Switcher or estimates from Home Assistant for up to 12 calendar months. Defaults to this month and the previous two.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID",
+          "description": "Copy the decimal DID from Manage Switcher groups → List devices."
+        },
+        "line_no": {
+          "name": "Circuit number",
+          "description": "For panels, copy the LineNo of the shared circuit. Leave blank for other devices."
+        },
+        "source": {
+          "name": "Data source",
+          "description": "Home Assistant only includes retained Recorder data."
+        },
+        "start_date": {
+          "name": "Start date",
+          "description": "Inclusive, in Home Assistant’s time zone."
+        },
+        "end_date": {
+          "name": "End date",
+          "description": "Inclusive. Defaults to today."
+        },
+        "tariff_ils_per_kwh": {
+          "name": "Tariff in ILS per kWh",
+          "description": "Required only for Home Assistant estimates. Enter shekels, not agorot."
+        }
+      }
+    },
+    "rename_device": {
+      "name": "Rename a Switcher device or channel",
+      "description": "Change and verify the name in Switcher. Requires device ownership. Custom Home Assistant names remain unchanged.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID"
+        },
+        "line_no": {
+          "name": "Line number",
+          "description": "Use the channel number for a panel, or 0 for a standalone device."
+        },
+        "name": {
+          "name": "New name",
+          "description": "Up to 32 UTF-8 bytes."
+        }
+      }
+    },
+    "device_indicators": {
+      "name": "Switcher indicator lights",
+      "description": "Read or update indicator lights on a Runner, Light or Heater you own. Omit both switches to read. Changes apply to the entire panel.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID"
+        },
+        "line_no": {
+          "name": "Line number",
+          "description": "Use the channel number for a panel, or 0 for a standalone device."
+        },
+        "wifi_led": {
+          "name": "Blue Wi-Fi light"
+        },
+        "night_backlight": {
+          "name": "Night backlight"
+        }
+      }
+    },
+    "heater_default_timer": {
+      "name": "Switcher Heater default timer",
+      "description": "Read the default Switcher Heater start duration or confirm a new value for future starts. This setting does not turn the heater on. Requires device ownership.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID"
+        },
+        "minutes": {
+          "name": "Default duration in minutes"
+        },
+        "confirm": {
+          "name": "Confirm the new default duration"
+        }
+      }
+    },
+    "linked_lights": {
+      "name": "Manage linked light switches",
+      "description": "List links, choose an available main light, then find compatible switches. Linking requires both device IDs and line numbers. To unlink, use the current link ID. Changes require ownership of both switches.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "action": {
+          "name": "Action"
+        },
+        "did": {
+          "name": "Main device ID"
+        },
+        "line_no": {
+          "name": "Main light channel"
+        },
+        "linked_did": {
+          "name": "Second device ID"
+        },
+        "linked_line_no": {
+          "name": "Second light channel"
+        },
+        "link_id": {
+          "name": "Link ID to remove"
+        },
+        "confirm": {
+          "name": "Confirm linking or unlinking"
+        }
+      }
+    },
+    "monthly_report_email": {
+      "name": "Monthly electricity report by email",
+      "description": "Read the Switcher account preference or confirm a change to future monthly delivery. Available when Switcher offers this option. No report is sent immediately.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "enabled": {
+          "name": "Receive monthly reports"
+        },
+        "confirm": {
+          "name": "Confirm delivery preference"
+        }
+      }
+    },
+    "light_auto_off": {
+      "name": "Automatic shutdown for one light",
+      "description": "Read the auto-off limit for a light channel on a Light or Runner panel you own. To change it, supply a duration in minutes. Other channels remain unchanged.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID"
+        },
+        "line_no": {
+          "name": "Light channel"
+        },
+        "minutes": {
+          "name": "Auto-off duration",
+          "description": "Enter 61 to 1439 minutes, or 0 to disable with confirmation."
+        },
+        "confirm_disable": {
+          "name": "Confirm disabling auto-off"
+        }
+      }
+    },
+    "breeze_display_unit": {
+      "name": "Breeze temperature display unit",
+      "description": "Read the temperature unit stored on your Breeze or select a new unit. The air conditioner settings and Home Assistant unit preferences remain unchanged.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID"
+        },
+        "unit": {
+          "name": "Display unit"
+        }
+      }
     }
   },
   "issues": {
     "login_rejected": {
       "title": "Switcher cloud refuses the login",
       "description": "Since {since} the Switcher cloud has refused every login with error code {errcode}. Your email and password were not rejected, so nothing needs re-entering; the integration keeps retrying, waiting longer each time (up to 15 minutes), and the devices come back by themselves once the cloud accepts it. If the Switcher app on your phone also fails, the cloud is down. If only Home Assistant is refused, attach the diagnostics download to an issue."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Manage Switcher Cloud",
+        "menu_options": {
+          "inbox": "Invitations",
+          "sharing": "Manage access to my devices",
+          "reports": "Cloud report privacy",
+          "browse": "History, costs and firmware"
+        }
+      },
+      "inbox": {
+        "title": "Invitations",
+        "description": "Choose an invitation and review the decision on the next screen. Other unread messages beyond this page: {remaining}.",
+        "data": {
+          "invitation": "Invitation",
+          "decision": "Accept or decline"
+        }
+      },
+      "sharing": {
+        "title": "My devices",
+        "description": "Only devices you administer are listed.",
+        "data": {
+          "device": "Device",
+          "operation": "Invite or revoke access"
+        }
+      },
+      "invite": {
+        "title": "Invite a user",
+        "data": {
+          "email": "Email"
+        }
+      },
+      "guests": {
+        "title": "Revoke access",
+        "data": {
+          "guest": "Guest to remove"
+        }
+      },
+      "confirm": {
+        "title": "Confirm the change",
+        "description": "Check the action and recipient before submitting. Closing this form cancels the request.",
+        "data": {
+          "confirm_action": "I confirm this action"
+        }
+      },
+      "reports": {
+        "title": "Cloud reports",
+        "description": "Switcher serves reports over unencrypted HTTP. Manual cloud requests send a session token, account ID and device ID without TLS. Anyone able to observe the connection may gain access to the account. To use only local records, choose Home Assistant as the report source and leave this disabled.",
+        "data": {
+          "allow_http_reports": "Allow cloud reports over unencrypted HTTP"
+        }
+      },
+      "browse": {
+        "title": "Device reports",
+        "description": "Home Assistant shows recorded states and estimates based on the tariff you enter. Enable cloud reports under Cloud report privacy to choose Switcher as the source. Firmware always uses the device version and optional public catalog.",
+        "data": {
+          "device": "Device or circuit",
+          "report": "Report",
+          "source": "Data source"
+        }
+      },
+      "period": {
+        "title": "Report settings",
+        "description": "Optional dates default to the last 90 days of events, seven days of costs or three calendar months. The firmware catalog is advisory and uses unencrypted HTTP. Checking the version never installs firmware.",
+        "data": {
+          "start_date": "From",
+          "end_date": "Through",
+          "page": "Page (20 records)",
+          "tariff_ils_per_kwh": "Tariff (₪ per kWh)",
+          "check_latest": "Check the public firmware catalog"
+        }
+      },
+      "events": {
+        "title": "Activity",
+        "description": "{source} · {period}\n\nTimes use Home Assistant’s time zone.\n\n{rows}"
+      },
+      "estimate": {
+        "title": "Estimated cost",
+        "description": "{source} · {period}\n\nCost · consumption · hours without data. A dash indicates missing measurements.\n\n{rows}"
+      },
+      "charges": {
+        "title": "Switcher charges",
+        "description": "{source} · {period}\n\nValues from the Switcher account in ILS.\n\n{rows}"
+      },
+      "version": {
+        "title": "Firmware",
+        "description": "Installed version · {installed}\n\nPublic catalog · {latest}\n\nCatalog status · {status}\n\nA dash means the version is unknown. Installing over the cloud is unavailable."
+      }
+    },
+    "error": {
+      "invalid_email": "Enter a valid email of at most 32 bytes."
+    },
+    "abort": {
+      "unavailable": "The account is unavailable. Check the connection and sign-in.",
+      "rejected": "Switcher declined the request with code {code}.",
+      "account_failed": "No confirmation from Switcher. Check the current state before retrying.",
+      "stale": "This selection is no longer available. Refresh and choose again.",
+      "empty": "No pending invitations. Ask the owner to share with this exact email address.",
+      "partial": "No invitations on this page. Additional unread messages exist.",
+      "no_owned": "This account does not administer any devices.",
+      "no_guests": "No other guests have access.",
+      "no_report_devices": "No devices are listed yet. Check your invitations.",
+      "report_failed": "The selected report was unavailable. Check device access, source and dates.",
+      "history_recorder": "Check that Recorder and the selected Switcher entity are enabled. Local cost estimates need a power sensor.",
+      "history_device": "Select a device and circuit currently available to this Switcher account.",
+      "history_dates": "Select a valid range from 1970 through today, with the start on or before the end.",
+      "history_months": "Select at most 12 calendar months per monthly report.",
+      "history_no_cost": "Switcher offers costs for plugs, heaters and complete lighting panels. Select a supported device with access to every circuit.",
+      "http_reports_disabled": "Unencrypted report requests are disabled. Select Home Assistant as the source where available, or review Cloud report privacy under Configure."
+    }
+  },
+  "selector": {
+    "decision": {
+      "options": {
+        "accept": "Accept",
+        "decline": "Decline"
+      }
+    },
+    "operation": {
+      "options": {
+        "invite": "Invite a user",
+        "revoke": "Revoke access"
+      }
+    },
+    "group_action": {
+      "options": {
+        "list_devices": "List devices",
+        "list": "List groups",
+        "create": "Create group",
+        "update": "Replace group",
+        "delete": "Delete group"
+      }
+    },
+    "schedule_action": {
+      "options": {
+        "list": "List schedules",
+        "create": "Create",
+        "update": "Update",
+        "delete": "Delete"
+      }
+    },
+    "schedule_day": {
+      "options": {
+        "sun": "Sunday",
+        "mon": "Monday",
+        "tue": "Tuesday",
+        "wed": "Wednesday",
+        "thu": "Thursday",
+        "fri": "Friday",
+        "sat": "Saturday"
+      }
+    },
+    "notice": {
+      "options": {
+        "on": "On",
+        "off": "Off",
+        "peak_temperature": "Peak temperature",
+        "zero_current": "Current drops to zero",
+        "up": "Shutter moves up",
+        "down": "Shutter moves down"
+      }
+    },
+    "history_source": {
+      "options": {
+        "switcher": "Switcher Cloud",
+        "home_assistant": "Home Assistant (Recorder)"
+      }
+    },
+    "linked_lights_action": {
+      "options": {
+        "list": "List links",
+        "available": "List eligible main lights",
+        "targets": "Find compatible switches",
+        "link": "Link switches",
+        "unlink": "Remove link"
+      }
+    },
+    "breeze_display_unit": {
+      "options": {
+        "celsius": "Celsius (°C)",
+        "fahrenheit": "Fahrenheit (°F)"
+      }
+    },
+    "report_type": {
+      "options": {
+        "get_history": "Device history",
+        "get_cost_report": "Electricity cost report",
+        "get_monthly_costs": "Monthly electricity costs",
+        "firmware_info": "Check firmware"
+      }
     }
   }
 }

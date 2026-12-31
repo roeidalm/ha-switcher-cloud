@@ -1,4 +1,4 @@
-"""Number platform: a timed run ("boost") for boilers.
+"""Number platform: a timed run for boilers, bathroom heaters and panel lights.
 
 Setting the number to N minutes turns the device ON with isdelay = N*60 s, so
 the device itself switches off after N minutes (OgeSPlugS216Model/ei.b.w:
@@ -30,7 +30,8 @@ from .entity import ClockData, LocalClock, SwitcherCloudEntity, async_add_new_de
 
 PARALLEL_UPDATES = 0
 
-MAX_MINUTES = 90          # the app's timer picker stops at 90 minutes
+MAX_MINUTES = 90          # the boiler's timer picker stops at 90 minutes
+LIGHT_MAX_MINUTES = 1439  # MixPanLightTimePickerVC: 0..23 hours, 0..59 minutes
 
 
 async def async_setup_entry(
@@ -64,6 +65,10 @@ class SwitcherCloudRunTimer(SwitcherCloudEntity, NumberEntity, RestoreEntity):
     def __init__(self, coordinator: SwitcherCloudCoordinator, did: str) -> None:
         super().__init__(coordinator, did)
         self._attr_unique_id = f"switcher_cloud_{did}_run_timer"
+        if self._st().get("family") == Family.MIX.value:
+            self._attr_translation_key = "line_run_timer"
+            self._attr_mode = NumberMode.BOX
+            self._attr_native_max_value = LIGHT_MAX_MINUTES
         self._requested: int = 0
         self._clock = LocalClock(-1, coordinator, did)
         self._unsub_tick = None
@@ -117,6 +122,11 @@ class SwitcherCloudRunTimer(SwitcherCloudEntity, NumberEntity, RestoreEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         minutes = int(value)
+        st = self._st()
+        limit = st.get("autoclosing") or 0
+        if st.get("family") == Family.MIX.value and limit > 3600:
+            # The light's own auto-off time takes precedence over a longer run.
+            minutes = min(minutes, limit // 60)
         if minutes <= 0:
             self._requested = 0
             await self.coordinator.async_set_switch(self._did, False, context=self._context)

@@ -1,0 +1,234 @@
+"""Interactive invitation and sharing management, with explicit confirmation."""
+
+from __future__ import annotations
+
+import re
+from functools import partial
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntryState, ConfigFlowResult, OptionsFlow
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
+
+from .account import (
+    Invitation,
+    Member,
+    Rejected,
+    StaleSelection,
+    invitations,
+    members,
+    respond,
+    revoke,
+    share,
+)
+from .api import SwitcherApiError, SwitcherAuthError
+from .const import CONF_HTTP_REPORTS
+from .reports_ui import ReportSteps
+
+
+def valid_email(value: str) -> bool:
+    return (
+        bool(re.fullmatch(r"[^@\s\x00]+@[^@\s\x00]+\.[^@\s\x00]+", value))
+        and len(value.encode()) <= 32
+        and len(value.encode("gb18030")) <= 32
+    )
+
+
+class ManagementFlow(ReportSteps, OptionsFlow):
+    """Keep transient user lists and invitations in memory during the flow only."""
+
+    _offers: dict[str, Invitation]
+    _members: dict[str, Member]
+    _selection: str
+    _operation: str
+    _recipient: str
+    _device_id: int
+    _device_name: str
+    _targets: dict[str, str]
+
+    async def async_step_init(self, user_input=None) -> ConfigFlowResult:
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="unavailable")
+        return self.async_show_menu(
+            step_id="init", menu_options=["inbox", "browse", "sharing", "reports"]
+        )
+
+    async def async_step_reports(self, user_input=None) -> ConfigFlowResult:
+        """Keep opt-in for the vendor's unencrypted report endpoint per account."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="",
+                data={**self.config_entry.options, CONF_HTTP_REPORTS: user_input[CONF_HTTP_REPORTS]},
+            )
+        enabled = self.config_entry.options.get(CONF_HTTP_REPORTS, False)
+        return self.async_show_form(
+            step_id="reports",
+            data_schema=vol.Schema({vol.Required(CONF_HTTP_REPORTS, default=enabled): bool}),
+        )
+
+    async def _job(self, method, *args, **kwargs) -> Any:
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            raise StaleSelection
+        co = self.config_entry.runtime_data
+        try:
+            return await self.hass.async_add_executor_job(
+                partial(method, co.client, *args, **kwargs)
+            )
+        except SwitcherAuthError:
+            co.config_entry.async_start_reauth(self.hass)
+            raise
+
+    async def async_step_inbox(self, user_input=None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._selection = user_input["invitation"]
+            self._operation = user_input["decision"]
+            if self._selection not in self._offers or self._operation not in ("accept", "decline"):
+                return self.async_abort(reason="stale")
+            return await self.async_step_confirm()
+        try:
+            offers, remaining = await self._job(invitations)
+        except (SwitcherApiError, OSError):
+            return self.async_abort(reason="account_failed")
+        if not offers:
+            return self.async_abort(reason="partial" if remaining else "empty")
+        self._offers = {str(item.message_id): item for item in offers}
+        return self.async_show_form(
+            step_id="inbox",
+            description_placeholders={"remaining": str(remaining)},
+            data_schema=vol.Schema(
+                {
+                    vol.Required("invitation"): vol.In(
+                        {key: item.label for key, item in self._offers.items()}
+                    ),
+                    vol.Required("decision"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=["accept", "decline"], translation_key="decision"
+                        )
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_sharing(self, user_input=None) -> ConfigFlowResult:
+        """Only offer devices Switcher reports as owned by this account."""
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="unavailable")
+        if user_input is not None:
+            key = user_input["device"]
+            if key not in self._targets:
+                return self.async_abort(reason="stale")
+            self._device_id = int(key)
+            self._device_name = self._targets[key]
+            self._operation = user_input["operation"]
+            if self._operation == "invite":
+                return await self.async_step_invite()
+            if self._operation == "revoke":
+                return await self.async_step_guests()
+            return self.async_abort(reason="stale")
+
+        co = self.config_entry.runtime_data
+        self._targets = {
+            str(st["did_int"]): f"{st.get('name') or 'Switcher'} (#{st['did_int']})"
+            for st in (co.data or {}).values()
+            if st.get("owner")
+        }
+        if not self._targets:
+            return self.async_abort(reason="no_owned")
+        return self.async_show_form(
+            step_id="sharing",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("device"): vol.In(self._targets),
+                    vol.Required("operation"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=["invite", "revoke"], translation_key="operation"
+                        )
+                    ),
+                }
+            ),
+        )
+
+    async def async_step_invite(self, user_input=None) -> ConfigFlowResult:
+        errors = {}
+        if user_input is not None:
+            self._recipient = user_input["email"].strip()
+            if valid_email(self._recipient):
+                return await self.async_step_confirm()
+            errors["email"] = "invalid_email"
+        return self.async_show_form(
+            step_id="invite",
+            errors=errors,
+            data_schema=vol.Schema(
+                {
+                    vol.Required("email"): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.EMAIL)
+                    )
+                }
+            ),
+        )
+
+    async def async_step_guests(self, user_input=None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._selection = user_input["guest"]
+            if self._selection not in self._members:
+                return self.async_abort(reason="stale")
+            return await self.async_step_confirm()
+        try:
+            users = await self._job(members, self._device_id)
+        except (SwitcherApiError, OSError):
+            return self.async_abort(reason="account_failed")
+        uid = self.config_entry.runtime_data.client.uid
+        self._members = {str(u.uid): u for u in users if u.role != 1 and u.uid not in (0, uid)}
+        if not self._members:
+            return self.async_abort(reason="no_guests")
+        choices = {key: f"{u.nickname} {u.account} (#{key})" for key, u in self._members.items()}
+        return self.async_show_form(
+            step_id="guests", data_schema=vol.Schema({vol.Required("guest"): vol.In(choices)})
+        )
+
+    async def async_step_confirm(self, user_input=None) -> ConfigFlowResult:
+        """Only display server text in a selector label, never as Markdown."""
+        op = self._operation
+        if user_input is None:
+            if op in ("accept", "decline"):
+                label = self._offers[self._selection].label
+            elif op == "invite":
+                label = f"{self._device_name} → {self._recipient}"
+            else:
+                guest = self._members[self._selection]
+                label = f"{self._device_name} → {guest.account} (#{guest.uid})"
+            return self.async_show_form(
+                step_id="confirm",
+                data_schema=vol.Schema(
+                    {
+                        vol.Required("confirm_action"): vol.In({op: f"{op.upper()} · {label}"}),
+                    }
+                ),
+            )
+        if user_input.get("confirm_action") != op:
+            return self.async_abort(reason="stale")
+        try:
+            if op in ("accept", "decline"):
+                await self._job(respond, self._offers[self._selection], accept=op == "accept")
+            elif op == "invite":
+                await self._job(share, self._device_id, self._recipient)
+            elif op == "revoke":
+                await self._job(revoke, self._device_id, self._members[self._selection])
+            else:
+                return self.async_abort(reason="stale")
+        except StaleSelection:
+            return self.async_abort(reason="stale")
+        except Rejected as err:
+            return self.async_abort(
+                reason="rejected", description_placeholders={"code": str(err.code)}
+            )
+        except (SwitcherApiError, OSError):
+            return self.async_abort(reason="account_failed")
+        await self.config_entry.runtime_data.async_refresh()
+        return self.async_create_entry(title="", data=dict(self.config_entry.options))

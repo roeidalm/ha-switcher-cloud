@@ -46,6 +46,10 @@ class SwitcherAuthError(SwitcherApiError):
     pass
 
 
+class _ControlRead(queue.Queue):
+    """Only an explicit device read can consume a matching 0x0201 push."""
+
+
 class SwitcherLoginRejected(SwitcherApiError):
     """The server refused the login with a code that is not a credential error."""
 
@@ -148,6 +152,27 @@ def _login_body(account: str, password: str, ts: int) -> bytes:
     return bytes(b)
 
 
+def _web_token(body: bytes) -> str | None:
+    """Read the optional 0x0706 field in the current login response only."""
+    if len(body) < 80:
+        return None
+    count = int.from_bytes(body[78:80], "little")
+    pos = 80 + 4 * count
+    if not 0 < count <= 256 or pos > len(body):
+        return None
+    # The ID array precedes the length array, then the concatenated values.
+    ids = struct.unpack_from(f"<{count}H", body, 80)
+    sizes = struct.unpack_from(f"<{count}H", body, 80 + 2 * count)
+    if sum(sizes) > len(body) - pos or ids.count(0x0706) != 1:
+        return None
+    index = ids.index(0x0706)
+    pos += sum(sizes[:index])
+    raw = body[pos:pos + sizes[index]].rstrip(b"\0")
+    if not 1 <= len(raw) <= 512 or any(b < 33 or b > 126 for b in raw):
+        return None
+    return raw.decode("ascii")
+
+
 def _parse_login_reply(body: bytes) -> dict:
     session, uid = struct.unpack_from("<ii", body, 0)
     return {
@@ -165,6 +190,8 @@ def parse_push(body: bytes) -> dict | None:
     if len(body) < 11:
         return None
     ln = struct.unpack_from("<H", body, 9)[0]
+    if ln > len(body) - 11:
+        return None
     return {
         "cmd": struct.unpack_from("<H", body, 0)[0],
         "serial": struct.unpack_from("<H", body, 2)[0],
@@ -179,6 +206,7 @@ def parse_push(body: bytes) -> dict | None:
 # ---- client ---------------------------------------------------------------------
 
 HEARTBEAT_INTERVAL = 25       # app: 0x1104 every ~10 s; we can be gentler
+SESSION_CHECK_INTERVAL = 5    # Bound restart latency if close() does not interrupt recv
 DEAD_AFTER = 90               # s without any received frame = dead session, reconnect
 CONNECT_TIMEOUT = 15          # s for the TCP connect and for the login reply
 RESET_AFTER_TIMEOUTS = 2      # consecutive request timeouts before forcing a reconnect
@@ -198,7 +226,8 @@ LOGIN_BACKOFF_MAX = 900       # with a clean identity a refusal is the server's 
 
 def _backoff(first: float, cap: float, attempt: int) -> float:
     """first, 2*first, 4*first ... up to cap, times 1.0-1.2 jitter."""
-    return min(first * 2 ** max(0, attempt - 1), cap) * random.uniform(1, 1.2)  # noqa: S311
+    # Bound the exponent too. An outage can last thousands of attempts.
+    return min(first * 2 ** min(30, max(0, attempt - 1)), cap) * random.uniform(1, 1.2)
 
 
 class SwitcherClient:
@@ -219,6 +248,9 @@ class SwitcherClient:
         self.uid = 0
         self.comm_key = b"\x00" * 32
         self._send_lock = threading.Lock()
+        # Held only for in-memory state. HA can stop the listener even when
+        # another thread is blocked in sendall or recv.
+        self._state_lock = threading.Lock()
         self._listener_lock = threading.Lock()
         self._pending: dict[int, queue.Queue] = {}
         self.auth_error: SwitcherAuthError | None = None
@@ -231,6 +263,7 @@ class SwitcherClient:
         # connection health; the app's client (com/ogemray/server/p.java) does
         # the same: remember when the last frame arrived and give up on the
         # socket after two unanswered heartbeats
+        self._web_token: str | None = None
         self._ready = threading.Event()      # set once login on the current socket succeeded
         self._last_rx = 0.0
         self._timeouts = 0                   # consecutive request timeouts
@@ -247,10 +280,16 @@ class SwitcherClient:
     # -- socket ------------------------------------------------------------------
     def _recv_packet(self) -> bytes:
         s = self._sock
-        assert s is not None
+        if s is None:
+            raise ConnectionError("not connected")
         hdr = b""
         while len(hdr) < HEADER_LEN:
-            chunk = s.recv(HEADER_LEN - len(hdr))
+            try:
+                chunk = s.recv(HEADER_LEN - len(hdr))
+            except TimeoutError as err:
+                if not hdr:
+                    raise  # Idle, safe to send a heartbeat
+                raise ConnectionError("timeout during header") from err
             if not chunk:
                 raise ConnectionError("closed during header")
             hdr += chunk
@@ -259,7 +298,10 @@ class SwitcherClient:
             raise ConnectionError("bad frame header")       # desync → reconnect
         rest = b""
         while len(hdr) + len(rest) < total:
-            chunk = s.recv(total - len(hdr) - len(rest))
+            try:
+                chunk = s.recv(total - len(hdr) - len(rest))
+            except TimeoutError as err:
+                raise ConnectionError("timeout during body") from err
             if not chunk:
                 raise ConnectionError("closed during body")
             rest += chunk
@@ -284,14 +326,25 @@ class SwitcherClient:
                            relation_id=relation_id if relation_id is not None
                            else struct.pack("<I", self.uid).ljust(6, b"\x00"),
                            timestamp=int(time.time()), version=version)
-        if reply_to is not None:
-            self._pending[serial] = reply_to
+        with self._state_lock:
+            if s is not self._sock or self._stopping.is_set():
+                raise ConnectionError("connection closed")
+            if reply_to is not None:
+                if not self._ready.is_set():
+                    raise ConnectionError("not logged in")
+                self._pending[serial] = reply_to
         try:
             s.sendall(pkt)
         except BaseException:
-            self._pending.pop(serial, None)
+            self._discard_pending(serial, reply_to)
             raise
         return serial
+
+    def _discard_pending(self, serial: int, q: queue.Queue | None) -> None:
+        """A late cleanup from the old session must not drop a new request."""
+        with self._state_lock:
+            if self._pending.get(serial) is q:
+                self._pending.pop(serial, None)
 
     def connect(self) -> None:
         """Open TCP + login (0x1102, version 2.50). `_ready` is only set once the
@@ -310,12 +363,14 @@ class SwitcherClient:
         self.session, self.uid, self.comm_key = 0, 0, b"\x00" * 32
         self._serial = 1000
         try:
-            self._sock = socket.create_connection((HOST, PORT), timeout=CONNECT_TIMEOUT)
-            self._raw_send(0x1102, _login_body(self._account, self._password,
-                                               int(time.time())),
-                           encrypted=True, version=b"\x02\x32", control=0x0100)
+            s = socket.create_connection((HOST, PORT), timeout=CONNECT_TIMEOUT)
+            with self._send_lock:
+                self._sock = s
+                self._raw_send(0x1102, _login_body(self._account, self._password,
+                                                   int(time.time())),
+                               encrypted=True, version=b"\x02\x32", control=0x0100)
             p = parse_packet(self._recv_packet())
-        except socket.timeout as err:
+        except TimeoutError as err:
             # Never leave a socket that did not log in: the listener would take
             # it for a live session, and the server answers heartbeats on it
             # (HA 2026-10-16 12:03, stuck 20 min). And a timeout here is not an
@@ -332,7 +387,8 @@ class SwitcherClient:
             if p["errcode"] in AUTH_ERRCODES:
                 raise SwitcherAuthError(f"login errcode={p['errcode']}")
             raise SwitcherLoginRejected(p["errcode"])
-        info = _parse_login_reply(_aes_dec(p["body"]))
+        reply = _aes_dec(p["body"])
+        info = _parse_login_reply(reply)
         self.session, self.uid, self.comm_key = (
             info["session"], info["uid"], info["comm_key"])
         self._timeouts = 0
@@ -341,14 +397,32 @@ class SwitcherClient:
             _LOGGER.warning("switcher login accepted again after errcode %s for %ss",
                             self.login_rejected[0], int(time.time() - self.login_rejected[1]))
         self.login_rejected = None
-        self._ready.set()
-        _LOGGER.debug("logged in session=%s uid=%s", self.session, self.uid)
+        with self._state_lock:
+            if self._sock is not s or self._stopping.is_set():
+                raise ConnectionError("connection closed during login")
+            self._web_token = _web_token(reply)
+            self._ready.set()
+        _LOGGER.debug("Switcher login successful")
 
-    def close(self) -> None:
-        # Take the socket first: the listener and request() can both close,
-        # and re-reading self._sock after the check raced into None.close().
-        self._ready.clear()
-        s, self._sock = self._sock, None
+    def web_credentials(self) -> tuple[int, str]:
+        """Take one consistent snapshot. Never reuse a token after a reconnect."""
+        with self._state_lock:
+            if not self._ready.is_set() or not self._web_token or not self.uid:
+                raise SwitcherApiError("No web session in the Switcher login response")
+            return self.uid, self._web_token
+
+    def close(self, *, expected: socket.socket | None = None) -> None:
+        """Detach the matching session and wake its callers before reconnect."""
+        with self._state_lock:
+            if expected is not None and self._sock is not expected:
+                return
+            self._ready.clear()
+            self._web_token = None
+            s, self._sock = self._sock, None
+            pending, self._pending = self._pending, {}
+        for q in pending.values():
+            with contextlib.suppress(queue.Full):
+                q.put_nowait(self.auth_error or SwitcherApiError("connection closed"))
         if s is not None:
             with contextlib.suppress(OSError):
                 s.shutdown(socket.SHUT_RDWR)            # wake a blocked recv
@@ -361,18 +435,20 @@ class SwitcherClient:
         Locked: two callers racing here would start two listeners that fight
         over the socket."""
         with self._listener_lock:
+            if self._stopping.is_set():
+                return
             self._on_push = on_push or self._on_push
             self._on_reconnect = on_reconnect or self._on_reconnect
             if self._listener and self._listener.is_alive():
                 return
-            self._stopping.clear()
             self.auth_error = None
             self._listener = threading.Thread(
                 target=self._listener_loop, name="switcher-cloud-listener", daemon=True)
             self._listener.start()
 
     def stop_listener(self) -> None:
-        self._stopping.set()
+        with self._listener_lock:
+            self._stopping.set()
         self.close()
 
     def _listener_loop(self) -> None:
@@ -381,6 +457,7 @@ class SwitcherClient:
         by _backoff."""
         refusals = 0
         reconnects = 0
+        last_heartbeat = 0.0
         try:
             while not self._stopping.is_set():
                 try:
@@ -396,14 +473,16 @@ class SwitcherClient:
                         if self._on_reconnect:
                             try:
                                 self._on_reconnect()
-                            except Exception:  # noqa: BLE001
+                            except Exception:
                                 _LOGGER.exception("on_reconnect callback failed")
                     if s is None:               # closed by request() meanwhile
                         continue
-                    s.settimeout(HEARTBEAT_INTERVAL)
+                    s.settimeout(min(SESSION_CHECK_INTERVAL, HEARTBEAT_INTERVAL))
                     p = parse_packet(self._recv_packet())
                     self._dispatch(p)
-                except socket.timeout:
+                except TimeoutError:
+                    if self._sock is not s:
+                        continue
                     # Idle. The app's client gives up after two unanswered heartbeats;
                     # same here: if nothing at all has arrived for DEAD_AFTER seconds
                     # (our own polls reply within 60 s when healthy) the session is
@@ -417,14 +496,20 @@ class SwitcherClient:
                         if self._stopping.wait(delay):
                             break
                         continue
-                    with self._send_lock, contextlib.suppress(OSError):
-                        if self._sock is not None:
-                            self._raw_send(0x1104, b"")   # heartbeat on idle
+                    try:
+                        now = time.monotonic()
+                        if now - max(self._last_rx, last_heartbeat) < HEARTBEAT_INTERVAL:
+                            continue
+                        with self._send_lock:
+                            if self._ready.is_set():
+                                self._raw_send(0x1104, b"")   # heartbeat on idle
+                                last_heartbeat = now
+                    except OSError:
+                        self.close()
                 except SwitcherAuthError as err:
                     # credentials rejected: stop retrying, surface to request()
                     self.auth_error = err
                     self.close()
-                    self._fail_pending(err)
                     break
                 except Exception as err:  # noqa: BLE001
                     if self._stopping.is_set():
@@ -448,21 +533,37 @@ class SwitcherClient:
 
     def _on_lost(self, err: Exception, attempt: int = 1, delay: float = RETRY_FIRST) -> None:
         self.close()
-        self._fail_pending(SwitcherApiError(f"connection lost: {err}"))
         self.stats["last_error"] = f"{time.strftime('%H:%M:%S')} {err}"
         # Warn on the first loss and every 10th failed attempt, so an outage
         # leaves a trace without filling the log.
         log = _LOGGER.warning if attempt == 1 or attempt % 10 == 0 else _LOGGER.debug
         log("switcher connection lost (%s); attempt %s, retry in %.0fs", err, attempt, delay)
 
-    def _fail_pending(self, err: Exception) -> None:
-        for q in list(self._pending.values()):
-            with contextlib.suppress(queue.Full):
-                q.put_nowait(err)
-
     def _dispatch(self, p: dict) -> None:
+        if p["cmd"] == 0x1402:
+            # Unread count is unsolicited. The server may reuse a pending request's
+            # serial. Acknowledge receipt of this *frame*, never mark messages read.
+            if p.get("msg_type") != 1 or p.get("errcode") or len(p["body"]) < 12:
+                return
+            with self._send_lock:
+                sock = self._sock
+                if not self._ready.is_set() or sock is None or p["session"] != self.session:
+                    return
+                sock.sendall(build_packet(
+                    0x1402, b"", p["serial"], self.session, msg_type=2,
+                    session_key=self.comm_key, timestamp=int(time.time()),
+                ))
+            if self._on_push:
+                self._on_push({"cmd": 0x1402, "unread": struct.unpack_from("<I", p["body"], 4)[0]})
+            return
         if p["cmd"] == PUSH_CMD:
             push = parse_push(p["body"])
+            if push and push["cmd"] == 0x0201:
+                q = self._pending.get(push["serial"])
+                if isinstance(q, _ControlRead):
+                    with contextlib.suppress(queue.Full):
+                        q.put_nowait(push)
+                    return
             # A 0x0E02 param read answers through this push. Hand it to the
             # request waiting on that serial and stop: it must NOT reach the
             # push callback, or every read would schedule another refresh and
@@ -476,7 +577,7 @@ class SwitcherClient:
             if push and self._on_push:
                 try:
                     self._on_push(push)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     _LOGGER.exception("push callback failed")
             return                                     # other pushes never resolve requests
         q = self._pending.get(p["serial"])             # replies matched by serial
@@ -485,13 +586,26 @@ class SwitcherClient:
                 q.put_nowait(p)
 
     # -- request bridge ----------------------------------------------------------
+    def _wait_ready(self, deadline: float) -> None:
+        """A stop or rejected login interrupts a wait for a usable session."""
+        while True:
+            if self._stopping.is_set():
+                raise SwitcherApiError("client is stopped")
+            if self.auth_error:
+                raise self.auth_error
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SwitcherApiError("not connected")
+            if self._ready.wait(timeout=min(remaining, 0.2)):
+                return
+
     def request(self, cmd: int, body: bytes, *, encrypted: bool = True,
                 version: bytes = b"\x03\x05", control: int = 0,
                 relation_id: bytes | None = None,
                 timeout: float = 15) -> dict:
         """Send one packet on the persistent connection and wait for its own reply
-        (matched by serial). Reconnects on transport failure; raises
-        SwitcherAuthError if the listener hit a credential rejection."""
+        (matched by serial). Only retry device and invitation list reads. A lost
+        connection during a write does not mean the write was not applied."""
         if self._listener is None or not self._listener.is_alive():
             if self.auth_error:
                 raise self.auth_error
@@ -500,25 +614,26 @@ class SwitcherClient:
             self.start_listener()
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self.auth_error:
-                raise self.auth_error
-            # wait for a logged-in socket; never send on one that is still
-            # connecting, the server kicks a session that does that (errcode 6)
-            if not self._ready.wait(timeout=0.5):
-                continue
+            self._wait_ready(deadline)
             q: queue.Queue = queue.Queue(maxsize=2)
             try:
                 with self._send_lock:
+                    s = self._sock
+                    if s is None or not self._ready.is_set():
+                        continue
+                    if time.monotonic() >= deadline:
+                        break
                     serial = self._raw_send(cmd, body, encrypted=encrypted,
                                             version=version, control=control,
                                             relation_id=relation_id, reply_to=q)
                 try:
-                    r = q.get(timeout=max(1, deadline - time.monotonic()))
+                    r = q.get(timeout=max(0, deadline - time.monotonic()))
                 finally:
-                    self._pending.pop(serial, None)
+                    self._discard_pending(serial, q)
                 if isinstance(r, Exception):
                     raise r
-                self._timeouts = 0
+                if s is self._sock:
+                    self._timeouts = 0
                 return r
             except SwitcherAuthError:
                 raise
@@ -526,16 +641,18 @@ class SwitcherClient:
                 # No reply in time. One timeout can be the server being slow;
                 # several in a row mean the session is dead even though TCP is
                 # open, so drop the socket and let the listener reconnect.
-                self._timeouts += 1
-                if self._timeouts >= RESET_AFTER_TIMEOUTS:
+                if s is self._sock:
+                    self._timeouts += 1
+                if s is self._sock and self._timeouts >= RESET_AFTER_TIMEOUTS:
                     _LOGGER.warning("%s requests timed out in a row; reconnecting", self._timeouts)
                     self._timeouts = 0
-                    self.close()
+                    self.close(expected=s)
                 raise SwitcherApiError(f"timeout waiting for 0x{cmd:04x}") from None
             except OSError as err:
-                self.close()
+                self.close(expected=s)
+                if cmd not in (0x1343, 0x1411):
+                    raise SwitcherApiError(f"delivery of 0x{cmd:04x} is uncertain") from err
                 _LOGGER.debug("request 0x%04x failed (%s); reconnecting", cmd, err)
-                time.sleep(1)
         raise SwitcherApiError(f"timeout waiting for 0x{cmd:04x}")
 
     def ensure_listener(self) -> None:
@@ -550,8 +667,9 @@ class SwitcherClient:
         """Close a logged-in socket so the listener logs in again: for a session
         the server still answers on but no longer serves. A connect in progress
         is left alone, closing under it would only cost another login."""
-        if self._ready.is_set():
-            self.close()
+        s = self._sock
+        if s is not None and self._ready.is_set():
+            self.close(expected=s)
 
     # -- high-level API ----------------------------------------------------------
     def get_devices(self) -> list[dict[str, Any]]:
@@ -563,9 +681,17 @@ class SwitcherClient:
         body = p["body"]
         i = body.find(b"{")
         if i < 0:
-            return []
-        data = json.loads(body[i:].decode("utf-8", "replace"))
-        return data.get("DevList") or data.get("devList") or []
+            raise SwitcherApiError("invalid device list")
+        try:
+            data = json.loads(body[i:])
+        except ValueError as err:
+            raise SwitcherApiError("invalid device list") from err
+        devices = data.get("DevList", data.get("devList"))
+        if devices is None and ("DevList" in data or "devList" in data):
+            return []  # Account with no devices yet
+        if not isinstance(devices, list):
+            raise SwitcherApiError("missing device list")
+        return devices
 
     def poll(self) -> dict[str, dict[str, Any]]:
         """One executor job: device list + per-device state + decrypted pwd,
@@ -577,7 +703,7 @@ class SwitcherClient:
             try:
                 st = self.device_state(dev)
             except Exception as err:  # noqa: BLE001
-                dt = dev.get("DeviceType") if isinstance(dev, dict) else "?"
+                dt = str(dev.get("DeviceType")) if isinstance(dev, dict) else "?"
                 if dt not in self._warned_types:
                     self._warned_types.add(dt)
                     _LOGGER.warning("skipping device type %s: %s", dt, err)
@@ -594,7 +720,7 @@ class SwitcherClient:
             if Family(st["family"]) is Family.ON_WALL and st["device_pwd"] and st.get("online"):
                 key = st["did_int"]
                 cached = self._auto_shutdown_cache.get(key)
-                if cached and time.time() - cached[1] < AUTO_SHUTDOWN_TTL:
+                if cached and time.monotonic() - cached[1] < AUTO_SHUTDOWN_TTL:
                     st["auto_shutdown_s"] = cached[0]
                 else:
                     try:
@@ -605,7 +731,9 @@ class SwitcherClient:
                         if raw and len(raw) >= 4:
                             v = struct.unpack_from("<i", raw, 0)[0]
                             st["auto_shutdown_s"] = v
-                            self._auto_shutdown_cache[key] = (v, time.time())
+                            self._auto_shutdown_cache[key] = (v, time.monotonic())
+                    except SwitcherAuthError:
+                        raise
                     except Exception as err:  # noqa: BLE001 - optional field
                         _LOGGER.debug("auto-shutdown read failed: %s", err)
                         if cached:                      # carry the last good value
@@ -613,41 +741,61 @@ class SwitcherClient:
             elif st.get("timed") and st.get("autoclosing") is not None:
                 st["auto_shutdown_s"] = st["autoclosing"]
             out[self.state_key(dev)] = st
+        seen = {st["did_int"] for st in out.values()}
+        for did in set(self._auto_shutdown_cache) - seen:
+            self._auto_shutdown_cache.pop(did, None)
         return out
 
     def device_password(self, device: dict[str, Any]) -> str:
         return _b_a_decrypt(base64.b64decode(device["VisitPwd"]), self.comm_key)
 
-    def send_control(self, body: bytes) -> None:
+    def send_control(self, body: bytes, relation_did: int | None = None) -> None:
         """Send one pre-built 0x0201 control body (plaintext; pwd block inside
         is already native-encrypted) and require errcode 0."""
-        p = self.request(0x0201, body, encrypted=False)
+        relation = None
+        if relation_did is not None:
+            relation = struct.pack("<I", relation_did).ljust(6, b"\x00")
+        p = self.request(0x0201, body, encrypted=False, relation_id=relation)
         if p["errcode"] != 0:
             raise SwitcherApiError(f"control errcode={p['errcode']}")
 
-    def send_control_single(self, did: int, body: bytes) -> None:
+    def send_control_single(self, did: int, body: bytes, *, version: bytes = b"\x03\x05") -> None:
         """Single-line plug/socket cloud path (OgeSPlugModel.java:145-173,
         common/a.java:142-158, ei/a.java:109-137): the whole 49 B body is
         AES-ECB'd with key2_50 (= BODY_KEY), control=0x0100, relation=DID."""
-        p = self.request(0x0201, body, encrypted=True, control=0x0100,
+        p = self.request(0x0201, body, encrypted=True, control=0x0100, version=version,
                          relation_id=struct.pack("<I", did).ljust(6, b"\x00"))
         if p["errcode"] != 0:
             raise SwitcherApiError(f"control errcode={p['errcode']}")
 
-    def send_write_params(self, body: bytes) -> None:
+    def send_write_params(self, body: bytes, relation_did: int | None = None) -> None:
         """Parameter write, businessCode 0x0E01 (ei/b.z, OgeCommonDeviceModel.getWriteParamsCMD).
         Same framing as 0x0201: plaintext body, pwd block pre-encrypted."""
-        p = self.request(0x0E01, body, encrypted=False)
+        relation = struct.pack("<I2x", relation_did) if relation_did is not None else None
+        p = self.request(0x0E01, body, encrypted=False, relation_id=relation)
         if p["errcode"] != 0:
             raise SwitcherApiError(f"write params errcode={p['errcode']}")
         self._auto_shutdown_cache.clear()      # the next poll re-reads the new value
 
-    def read_params(self, body: bytes, timeout: float = 10) -> dict[int, bytes]:
+    def read_params(self, body: bytes, timeout: float = 10, *,
+                    relation_did: int | None = None) -> dict[int, bytes]:
         """Parameter read, businessCode 0x0E02. The direct reply is an empty ack;
         the values arrive in a 0x0103 push whose inner cmd is 0x0E02 and whose
         inner serial equals the serial we sent (capture-verified 2026-10-10).
         Both land on the same per-serial queue, in either order."""
         from .devices import parse_params_payload
+        relation = struct.pack("<I2x", relation_did) if relation_did is not None else None
+        return parse_params_payload(self._read_push(0x0E02, body, timeout, relation_id=relation))
+
+    def read_control(self, did: int, body: bytes, *, single: bool = False,
+                     timeout: float = 10) -> bytes:
+        """Await the 0x0201 device response to a timer-list query, not its cloud ack."""
+        return self._read_push(0x0201, body, timeout, relation_id=struct.pack("<I2x", did),
+                               single=single)
+
+    def _read_push(self, cmd: int, body: bytes, timeout: float, *,
+                   relation_id: bytes | None = None, single: bool = False) -> bytes:
+        """Match the nested command and serial regardless of ack/push order."""
         if self.auth_error:
             raise self.auth_error
         if self._listener is None or not self._listener.is_alive():
@@ -656,24 +804,29 @@ class SwitcherClient:
             self.start_listener()
         deadline = time.monotonic() + timeout
         # like request(): never send on a socket that has not logged in yet
-        if not self._ready.wait(timeout=max(0.1, deadline - time.monotonic())):
-            raise SwitcherApiError("not connected")
-        q: queue.Queue = queue.Queue(maxsize=2)
+        self._wait_ready(deadline)
+        q = (_ControlRead if cmd == 0x0201 else queue.Queue)(maxsize=2)
         with self._send_lock:
-            serial = self._raw_send(0x0E02, body, encrypted=False, reply_to=q)
+            serial = self._raw_send(cmd, body, encrypted=single, reply_to=q,
+                                    version=b"\x02\x32" if single else b"\x03\x05",
+                                    control=0x0100 if single else 0, relation_id=relation_id)
         try:
             while True:
-                msg = q.get(timeout=max(1, deadline - time.monotonic()))
+                msg = q.get(timeout=max(0, deadline - time.monotonic()))
                 if isinstance(msg, Exception):
                     raise msg
+                if msg["cmd"] != cmd or msg["serial"] != serial:
+                    raise SwitcherApiError("unexpected device response")
                 if "payload" in msg:                   # the push carrying the values
-                    return parse_params_payload(msg["payload"])
+                    if msg["status"] not in (0, 3):
+                        raise SwitcherApiError(f"device error {msg['status']}")
+                    return msg["payload"]
                 if msg.get("errcode", 0) != 0:         # the ack, if it failed
-                    raise SwitcherApiError(f"read params errcode={msg['errcode']}")
+                    raise SwitcherApiError(f"read 0x{cmd:04x} errcode={msg['errcode']}")
         except queue.Empty:
-            raise SwitcherApiError("timeout waiting for 0x0E02 push") from None
+            raise SwitcherApiError(f"timeout waiting for 0x{cmd:04x} push") from None
         finally:
-            self._pending.pop(serial, None)
+            self._discard_pending(serial, q)
 
     def pwd_block(self, device_pwd: str) -> bytes:
         return _b_c_encrypt(device_pwd)
@@ -690,21 +843,37 @@ class SwitcherClient:
 
     @staticmethod
     def device_state(device: dict[str, Any]) -> dict:
-        from .devices import PARSERS, classify, is_timed, is_water_heater, product_name
-        fam, main, sub = classify(str(device.get("DeviceType", "")))
+        from .devices import (
+            LIGHT_LINE,
+            PARSERS,
+            Family,
+            classify_line,
+            is_timed,
+            is_water_heater,
+            product_name,
+        )
         line_no = int(device.get("LineNo") or 0)
         line_type = int(device.get("LineType") or 0)
-        ws = base64.b64decode(device.get("WorkStatus") or "")
+        fam, main, sub = classify_line(str(device.get("DeviceType", "")), line_no, line_type)
         parser = PARSERS.get(fam)
+        try:
+            ws = base64.b64decode(device.get("WorkStatus") or "")
+        except (TypeError, ValueError):
+            if parser:
+                raise
+            ws = b""
         st = parser(ws, line_no, line_type).as_dict() if parser else {}
         st["family"] = fam.value
         st["main_type"] = main
         st["sub_type"] = sub
         st["device_type"] = str(device.get("DeviceType", ""))
         st["did_int"] = int(device.get("DID") or 0)
+        if not 0 < st["did_int"] <= 0xFFFFFFFF:
+            raise ValueError("invalid device identifier")
         st["line_no"] = line_no
         st["line_type"] = line_type
         st["name"] = device.get("DeviceName")
+        st["owner"] = str(device.get("UserType")) == "1"
         st["did"] = device.get("DID")
         st["online"] = device.get("OnlineStatus") == 1
         st["dmac"] = device.get("DMAC")
@@ -712,6 +881,8 @@ class SwitcherClient:
         st["product_features"] = device.get("ProductFeatures")
         st["model"] = product_name(st["device_type"], fam)
         st["boiler"] = is_water_heater(st["device_type"])   # water_heater entity
-        st["timed"] = is_timed(st["device_type"])           # run timer, time sensors
+        st["timed"] = is_timed(st["device_type"]) or (
+            fam is Family.MIX and line_type == LIGHT_LINE
+        )
         st["workstatus_hex"] = ws.hex()
         return st

@@ -4,7 +4,7 @@ category there and a plain switch in switcher_kis, so it gets none.
 On/off only, the cloud has no temperature."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from homeassistant.components.water_heater import (
     STATE_ELECTRIC,
@@ -36,7 +36,7 @@ class SwitcherCloudWaterHeater(SwitcherCloudEntity, WaterHeaterEntity):
     """Boiler as a water heater: on/off only (the cloud API has no temperature)."""
 
     _attr_translation_key = "boiler"
-    _attr_operation_list = [STATE_ELECTRIC, STATE_OFF]
+    _attr_operation_list: ClassVar = [STATE_ELECTRIC, STATE_OFF]
     _attr_supported_features = (
         WaterHeaterEntityFeature.OPERATION_MODE | WaterHeaterEntityFeature.ON_OFF
     )

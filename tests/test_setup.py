@@ -1,0 +1,176 @@
+"""HA flow and lifecycle tests. No network or production data."""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+
+import pytest
+
+pytest.importorskip("pytest_homeassistant_custom_component")
+from homeassistant import config_entries
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import ServiceValidationError
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.switcher_cloud.account import Invitation
+from custom_components.switcher_cloud.api import SwitcherClient
+from custom_components.switcher_cloud.const import DOMAIN
+
+OFFER = Invitation(21, "Home", "דוד המים", 1000, 10)
+LOGIN = {"email": "example@invalid.test", "password": "unused123"}
+
+
+@pytest.fixture(autouse=True)
+def integration(enable_custom_integrations):
+    pass
+
+
+async def test_signup(hass):
+    flow = hass.config_entries.flow
+    start = await flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    assert set(start["menu_options"]) == {"register", "login"}
+    fid = start["flow_id"]
+    step = await flow.async_configure(fid, {"next_step_id": "register"})
+    assert step["step_id"] == "register"
+    with patch("custom_components.switcher_cloud.config_flow.register_account") as reg:
+        step = await flow.async_configure(fid, {**LOGIN, "nickname": "Lee", "agree": False})
+        assert step["errors"] == {"agree": "terms_required"}
+        reg.assert_not_called()
+        step = await flow.async_configure(fid, {**LOGIN, "nickname": "Lee", "agree": True})
+        assert step["step_id"] == "activate"
+        reg.assert_called_once_with(LOGIN["email"], LOGIN["password"], "Lee")
+    step = await flow.async_configure(fid, {})
+    assert step["step_id"] == "login"
+    flow.async_abort(fid)
+
+
+@pytest.fixture
+async def empty_account(hass):
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={"account": LOGIN["email"], "password": LOGIN["password"]}
+    )
+    entry.add_to_hass(hass)
+    with (
+        patch.object(SwitcherClient, "poll", return_value={}),
+        patch.object(SwitcherClient, "start_listener"),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        yield entry
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_no_device_needed_for_invite(hass, empty_account):
+    opts = hass.config_entries.options
+    first = await opts.async_init(empty_account.entry_id)
+    fid = first["flow_id"]
+    with (
+        patch("custom_components.switcher_cloud.options.invitations", return_value=([OFFER], 0)),
+        patch("custom_components.switcher_cloud.options.respond") as respond,
+    ):
+        inbox = await opts.async_configure(fid, {"next_step_id": "inbox"})
+        assert inbox["step_id"] == "inbox"
+        step = await opts.async_configure(fid, {"invitation": "21", "decision": "accept"})
+        assert step["step_id"] == "confirm"
+        respond.assert_not_called()
+        result = await opts.async_configure(fid, {"confirm_action": "accept"})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        respond.assert_called_once_with(empty_account.runtime_data.client, OFFER, accept=True)
+        assert not empty_account.options
+
+
+async def test_invitation_services(hass, empty_account):
+    params = {"config_entry_id": empty_account.entry_id}
+    with (
+        patch("custom_components.switcher_cloud.management.invitations", return_value=([OFFER], 0)),
+        patch("custom_components.switcher_cloud.management.respond") as respond,
+    ):
+        result = await hass.services.async_call(
+            DOMAIN, "list_invitations", params, blocking=True, return_response=True
+        )
+        assert result["invitations"][0]["message_id"] == "21"
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN,
+                "respond_to_invitation",
+                {**params, "decision": "accept", "message_id": "9"},
+                blocking=True,
+            )
+        respond.assert_not_called()
+        await hass.services.async_call(
+            DOMAIN,
+            "respond_to_invitation",
+            {**params, "decision": "decline", "message_id": "21"},
+            blocking=True,
+        )
+        respond.assert_called_once_with(empty_account.runtime_data.client, OFFER, accept=False)
+
+
+def test_service_descriptions():
+    import json
+    from pathlib import Path
+
+    import yaml
+    from homeassistant.helpers.selector import selector
+
+    root = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN
+    actions = yaml.safe_load((root / "services.yaml").read_text())
+    for lang in ("en", "he"):
+        text = json.loads((root / "translations" / f"{lang}.json").read_text())
+        assert actions.keys() == text["services"].keys()
+        for key, action in actions.items():
+            assert action["fields"].keys() == text["services"][key]["fields"].keys()
+            for field in action["fields"].values():
+                selector(field["selector"])
+
+
+async def test_http_reports_explicit_opt_in(hass, empty_account):
+    opts = hass.config_entries.options
+    for enable in (True, False):
+        first = await opts.async_init(empty_account.entry_id)
+        fid = first["flow_id"]
+        form = await opts.async_configure(fid, {"next_step_id": "reports"})
+        assert form["step_id"] == "reports"
+        assert form["data_schema"]({})["allow_http_reports"] is not enable
+        result = await opts.async_configure(fid, {"allow_http_reports": enable})
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert empty_account.options["allow_http_reports"] is enable
+
+
+@pytest.mark.parametrize(("report", "expected"), [
+    ("get_history", "events"),
+    ("get_monthly_costs", "estimate"),
+    ("get_cost_report", "estimate"),
+    ("firmware_info", "version"),
+])
+async def test_report_flow_no_cloud(hass, empty_account, report, expected):
+    co = empty_account.runtime_data
+    co.data = {"42": {"did_int": 42, "line_no": 0, "firmware": "021a",
+                      "device_type": "0321", "online": True, "name": "דוד",
+                      "device_pwd": "fake", "family": "on_wall", "owner": False}}
+    opts = hass.config_entries.options
+    start = await opts.async_init(empty_account.entry_id)
+    fid = start["flow_id"]
+    picker = await opts.async_configure(fid, {"next_step_id": "browse"})
+    assert "source" not in picker["data_schema"].schema
+    period = await opts.async_configure(fid, {"device": "42", "report": report})
+    assert period["step_id"] == "period"
+    values = {"estimated_cost_ils": 8, "estimated_kwh": 10, "missing_seconds": 0}
+    response = {**values, "months": [{"month": "2026-12", **values}],
+                "records": [{"changed_at": "2026-12-30T03:00:00+02:00", "state": "on"}]}
+    with (
+        patch("custom_components.switcher_cloud.history.local_report", return_value=response),
+        patch("custom_components.switcher_cloud.history.post") as web,
+    ):
+        data = {"tariff_ils_per_kwh": 0.8} if expected == "estimate" else {}
+        shown = await opts.async_configure(fid, data)
+        assert shown.get("step_id") == expected, shown
+        web.assert_not_called()
+        if expected == "estimate":
+            assert "8.00 ₪" in shown["description_placeholders"]["rows"]
+        if expected == "version":
+            assert shown["description_placeholders"]["installed"] == "2.26"
+        saved = await opts.async_configure(fid, {})
+        assert saved["type"] == FlowResultType.CREATE_ENTRY
+        assert not empty_account.options

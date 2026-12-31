@@ -28,7 +28,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .coordinator import SwitcherCloudConfigEntry, SwitcherCloudCoordinator
-from .devices import ENERGY_FAMILIES, Family
+from .devices import ENERGY_FAMILIES, Family, format_duration, model_code
 from .entity import ClockData, LocalClock, SwitcherCloudEntity, async_add_new_devices
 
 _LOGGER = logging.getLogger(__name__)
@@ -101,7 +101,8 @@ SENSORS: tuple[SwitcherSensorDescription, ...] = (
         # locally between polls; see SwitcherCloudTicker for how the seed is
         # chosen. Shown as "Remaining time", the switcher_kis name.
         value_fn=lambda st: (st.get("remaining") or 0) if st.get("on") else 0,
-        present=lambda st: st.get("timed") and st.get("remaining") is not None,
+        present=lambda st: (st.get("timed") or st.get("family") == Family.AIRCON.value)
+        and st.get("remaining") is not None,
     ),
     SwitcherSensorDescription(
         key="time_on",
@@ -110,7 +111,8 @@ SENSORS: tuple[SwitcherSensorDescription, ...] = (
         # Wall), same "X minutes, Y seconds" text with a `seconds` attribute.
         # Ticks up locally between polls. 0 while off, like the app.
         value_fn=lambda st: (st.get("secs_on") or 0) if st.get("on") else 0,
-        present=lambda st: st.get("timed") and st.get("secs_on") is not None,
+        present=lambda st: (st.get("timed") or st.get("family") == Family.AIRCON.value)
+        and st.get("secs_on") is not None,
     ),
     SwitcherSensorDescription(
         # Heater (031F): the limit is reported in WorkStatus. The app has no write
@@ -126,7 +128,7 @@ SENSORS: tuple[SwitcherSensorDescription, ...] = (
         and st.get("auto_shutdown_s") is not None,
     ),
     SwitcherSensorDescription(
-        # Breeze: room temperature, the one thing the cloud gives without IR codes.
+        # The Breeze's room temperature is available even without an IR profile.
         key="temperature",
         translation_key="temperature",
         device_class=SensorDeviceClass.TEMPERATURE,
@@ -148,7 +150,10 @@ async def async_setup_entry(
     _migrate_power_sensors(hass, entry)
 
     def factory(did: str, st: dict[str, Any]) -> list[SensorEntity]:
-        if Family(st.get("family", "unknown")) not in ENERGY_FAMILIES | {Family.AIRCON}:
+        family = Family(st.get("family", "unknown"))
+        if family is Family.UNKNOWN:
+            return [SwitcherCloudUnsupportedModel(coordinator, did)]
+        if family not in ENERGY_FAMILIES | {Family.AIRCON}:
             return []
         return [
             (SwitcherCloudTicker if desc.key in TICKING else SwitcherCloudSensor)(coordinator, did, desc)
@@ -200,6 +205,28 @@ def _migrate_power_sensors(hass: HomeAssistant, entry: SwitcherCloudConfigEntry)
                      stem, amps_id, old_amps.entity_id if swap else watts_id)
 
 
+class SwitcherCloudUnsupportedModel(SwitcherCloudEntity, SensorEntity):
+    """Keep unknown models visible without guessing their controls or publishing raw data."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "unsupported_model"
+
+    def __init__(self, coordinator: SwitcherCloudCoordinator, did: str) -> None:
+        super().__init__(coordinator, did)
+        self._attr_unique_id = f"switcher_cloud_{did}_unsupported_model"
+
+    @property
+    def available(self) -> bool:
+        # Model metadata is part of the account even while a device is offline.
+        return (
+            self.coordinator.last_update_success and self._st().get("family") == Family.UNKNOWN.value
+        )
+
+    @property
+    def native_value(self) -> str | None:
+        return model_code(self._st().get("device_type"))
+
+
 class SwitcherCloudSensor(SwitcherCloudEntity, SensorEntity):
     entity_description: SwitcherSensorDescription
 
@@ -208,6 +235,8 @@ class SwitcherCloudSensor(SwitcherCloudEntity, SensorEntity):
         super().__init__(coordinator, did)
         self.entity_description = desc
         self._attr_unique_id = f"switcher_cloud_{did}_{desc.key}"
+        if self._st().get("family") == Family.MIX.value and desc.key in TICKING:
+            self._attr_translation_key = f"line_{desc.key}"
 
     @property
     def native_value(self) -> float | int | None:
@@ -215,16 +244,6 @@ class SwitcherCloudSensor(SwitcherCloudEntity, SensorEntity):
 
 
 TICKING = {"time_remaining": -1, "time_on": +1}   # key -> tick direction per second
-
-
-def format_duration(seconds: int) -> str:
-    """0 -> "0 seconds", 61 -> "1 minute, 1 second", 1500 -> "25 minutes, 0 seconds"."""
-    seconds = max(0, int(seconds))
-    m, s = divmod(seconds, 60)
-    sec = f"{s} second" + ("" if s == 1 else "s")
-    if m == 0:
-        return sec
-    return f"{m} minute" + ("" if m == 1 else "s") + f", {sec}"
 
 
 class SwitcherCloudTicker(SwitcherCloudSensor, RestoreEntity):

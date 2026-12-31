@@ -1,4 +1,5 @@
 """Config flow for Switcher Cloud (cloud credentials + reauth)."""
+
 from __future__ import annotations
 
 import logging
@@ -7,7 +8,7 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.selector import (
     TextSelector,
@@ -15,8 +16,10 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .api import SwitcherAuthError, SwitcherClient
+from .account import Rejected, register_account, valid_nickname, valid_password
+from .api import SwitcherApiError, SwitcherAuthError, SwitcherClient
 from .const import CONF_ACCOUNT, DOMAIN
+from .options import ManagementFlow, valid_email
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -24,10 +27,12 @@ STEP_USER_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_EMAIL): vol.All(
             TextSelector(TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")),
-            vol.Length(max=32),           # protocol field is 32 bytes
+            vol.Length(max=32),  # protocol field is 32 bytes
         ),
         vol.Required(CONF_PASSWORD): vol.All(
-            TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")),
+            TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
+            ),
             vol.Length(max=32),
         ),
     }
@@ -35,7 +40,9 @@ STEP_USER_SCHEMA = vol.Schema(
 STEP_REAUTH_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_PASSWORD): vol.All(
-            TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")),
+            TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
+            ),
             vol.Length(max=32),
         ),
     }
@@ -50,7 +57,7 @@ async def validate_input(hass: HomeAssistant, account: str, password: str) -> di
         raise InvalidAuth from err
     except OSError as err:
         raise CannotConnect from err
-    except Exception as err:  # noqa: BLE001 - non-credential login errcodes
+    except Exception as err:
         raise CannotConnect from err
     finally:
         await hass.async_add_executor_job(client.close)
@@ -62,12 +69,80 @@ class SwitcherCloudConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
-    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry) -> ManagementFlow:
+        return ManagementFlow()
+
+    async def async_step_user(self, user_input=None) -> ConfigFlowResult:
+        if user_input is not None:
+            return await self.async_step_login(user_input)
+        return self.async_show_menu(step_id="user", menu_options=["login", "register"])
+
+    async def async_step_register(self, user_input=None) -> ConfigFlowResult:
+        errors = {}
+        if user_input is not None:
+            account = user_input[CONF_EMAIL].strip()
+            nickname = user_input["nickname"].strip()
+            password = user_input[CONF_PASSWORD]
+            if not user_input.get("agree"):
+                errors["agree"] = "terms_required"
+            elif not valid_email(account):
+                errors[CONF_EMAIL] = "invalid_email"
+            elif not valid_nickname(nickname):
+                errors["nickname"] = "nickname"
+            elif not valid_password(password):
+                errors[CONF_PASSWORD] = "password_length"
+            else:
+                self._async_abort_entries_match({CONF_ACCOUNT: account})
+                try:
+                    await self.hass.async_add_executor_job(
+                        register_account, account, password, nickname
+                    )
+                except Rejected as exc:
+                    return self.async_abort(
+                        reason="rejected", description_placeholders={"code": str(exc.code)}
+                    )
+                except (OSError, ValueError, SwitcherApiError):
+                    return self.async_abort(reason="registration_uncertain")
+                self._signup_email = account
+                return await self.async_step_activate()
+        return self.async_show_form(
+            step_id="register",
+            errors=errors,
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_EMAIL): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.EMAIL)
+                    ),
+                    vol.Required("nickname"): str,
+                    vol.Required(CONF_PASSWORD): TextSelector(
+                        TextSelectorConfig(
+                            type=TextSelectorType.PASSWORD, autocomplete="new-password"
+                        )
+                    ),
+                    vol.Required("agree", default=False): bool,
+                }
+            ),
+        )
+
+    async def async_step_activate(self, user_input=None) -> ConfigFlowResult:
+        if user_input is not None:
+            return await self.async_step_login()
+        return self.async_show_form(
+            step_id="activate",
+            data_schema=vol.Schema({}),
+            description_placeholders={"email": self._signup_email},
+        )
+
+    async def async_step_login(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            account = user_input[CONF_EMAIL].strip()      # keep case: vendor may compare exactly
+            account = user_input[CONF_EMAIL].strip()  # keep case: vendor may compare exactly
             password = user_input[CONF_PASSWORD]
-            if len(account.encode()) > 32 or len(password.encode()) > 32:
+            if not account or not password or "\0" in account or "\0" in password:
+                errors["base"] = "invalid_auth"
+            elif len(account.encode()) > 32 or len(password.encode()) > 32:
                 errors["base"] = "too_long"
             else:
                 try:
@@ -76,7 +151,7 @@ class SwitcherCloudConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors["base"] = "cannot_connect"
                 except InvalidAuth:
                     errors["base"] = "invalid_auth"
-                except Exception:  # noqa: BLE001
+                except Exception:
                     _LOGGER.exception("unexpected error")
                     errors["base"] = "unknown"
                 else:
@@ -86,7 +161,7 @@ class SwitcherCloudConfigFlow(ConfigFlow, domain=DOMAIN):
                         title=account,
                         data={CONF_ACCOUNT: account, CONF_PASSWORD: password},
                     )
-        return self.async_show_form(step_id="user", data_schema=STEP_USER_SCHEMA, errors=errors)
+        return self.async_show_form(step_id="login", data_schema=STEP_USER_SCHEMA, errors=errors)
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         """HA-initiated reauthentication after ConfigEntryAuthFailed."""
@@ -105,7 +180,7 @@ class SwitcherCloudConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "cannot_connect"
             except InvalidAuth:
                 errors["base"] = "invalid_auth"
-            except Exception:  # noqa: BLE001
+            except Exception:
                 _LOGGER.exception("unexpected error during reauth")
                 errors["base"] = "unknown"
             else:
