@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import struct
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -11,7 +13,7 @@ from aioswitcher.api import SwitcherApi
 from homeassistant.exceptions import HomeAssistantError
 
 from . import lan_api
-from .api import SwitcherClient
+from .api import SwitcherApiError, SwitcherClient
 from .const import DOMAIN
 from .devices import model_code
 from .lan_config import valid_config
@@ -19,6 +21,10 @@ from .lan_config import valid_config
 if TYPE_CHECKING:
     from .coordinator import SwitcherCloudCoordinator
 
+_LOGGER = logging.getLogger(__name__)
+# Protocol parsers can reject truncated fields and unknown enum values. Keep
+# third-party exception messages, packet contents and credentials out of logs.
+_LAN_ERRORS = (ValueError, RuntimeError, LookupError, OSError, TypeError, struct.error, OverflowError)
 READ_TIMEOUT = 4
 WRITE_TIMEOUT = 8
 VERIFY_DELAYS = (0.25, 0.6, 1.2)
@@ -127,8 +133,8 @@ class LanRouter:
                         readings = await _observe(st, config)
                     except OSError:
                         return  # One unreachable host, even on a four-line panel.
-                    except Exception:
-                        # Third-party exceptions may contain raw payloads.
+                    except _LAN_ERRORS:
+                        _LOGGER.debug("Unable to decode a local Switcher reading")
                         continue
                     if self._active(key, st, config):
                         result[key] = _observed(result[key], readings)
@@ -184,8 +190,8 @@ class LanRouter:
                     and str(row.get("UserType")) != "1"
                 ):
                     return
-        except Exception:
-            pass  # Do not expose private device list data or credential errors.
+        except (SwitcherApiError, OSError, TypeError, ValueError, LookupError, AttributeError):
+            _LOGGER.debug("Unable to refresh Switcher guest permissions")
         raise _error()
 
     async def attempt(
@@ -224,7 +230,7 @@ class LanRouter:
                 before = _observed(st, fresh)
             except OSError:
                 return fallback()
-            except Exception:
+            except _LAN_ERRORS:
                 raise _error() from None
             check()
             if op == "breeze" and any(
@@ -245,7 +251,7 @@ class LanRouter:
                 if not attempted:
                     return fallback()
                 raise _error("lan_uncertain") from None
-            except Exception:
+            except _LAN_ERRORS:
                 raise _error("lan_uncertain" if attempted else "lan_failed") from None
             # A positive acknowledgement is not a state confirmation. Only read
             # after this point, even if verification or disconnect times out.
@@ -255,7 +261,8 @@ class LanRouter:
                 try:
                     fresh = await _observe(st, cfg)
                     current = _observed(st, fresh)
-                except Exception:
+                except _LAN_ERRORS:
+                    _LOGGER.debug("Local verification read failed")
                     continue
                 check()
                 matched = confirm(before, current, started)
