@@ -109,6 +109,10 @@ class SwitcherCloudConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self.async_step_activate()
         return self.async_show_form(
             step_id="register",
+            description_placeholders={
+                "terms_url": "https://switcher.co.il/תנאי-שימוש-באתר/",
+                "privacy_url": "https://switcher.co.il/privacy-policy/",
+            },
             errors=errors,
             data_schema=vol.Schema(
                 {

@@ -19,7 +19,7 @@
       },
       "register": {
         "title": "פתיחת חשבון בישראל",
-        "description": "שליחת הטופס יוצרת חשבון ב־Switcher. יש לקרוא את [תנאי השימוש](https://switcher.co.il/תנאי-שימוש-באתר/) ו[מדיניות הפרטיות](https://switcher.co.il/privacy-policy/). החיבור לשרתי Switcher פועל ללא TLS. מומלץ לבחור סיסמה ייחודית. פרטי הכניסה נשמרים בהגדרות Home Assistant.",
+        "description": "שליחת הטופס יוצרת חשבון ב־Switcher. יש לקרוא את [תנאי השימוש]({terms_url}) ו[מדיניות הפרטיות]({privacy_url}). החיבור לשרתי Switcher פועל ללא TLS. מומלץ לבחור סיסמה ייחודית. פרטי הכניסה נשמרים בהגדרות Home Assistant.",
         "data": {
           "email": "דוא״ל",
           "nickname": "שם לתצוגה",

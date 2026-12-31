@@ -32,6 +32,10 @@ async def test_signup(hass):
     fid = start["flow_id"]
     step = await flow.async_configure(fid, {"next_step_id": "register"})
     assert step["step_id"] == "register"
+    assert set(step["description_placeholders"]) == {"terms_url", "privacy_url"}
+    assert all(
+        url.startswith("https://switcher.co.il/") for url in step["description_placeholders"].values()
+    )
     with patch("custom_components.switcher_cloud.config_flow.register_account") as reg:
         step = await flow.async_configure(fid, {**LOGIN, "nickname": "Lee", "agree": False})
         assert step["errors"] == {"agree": "terms_required"}

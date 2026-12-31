@@ -19,7 +19,7 @@
       },
       "register": {
         "title": "Create an account in Israel",
-        "description": "Submitting creates a Switcher account. Read the [Terms of use](https://switcher.co.il/תנאי-שימוש-באתר/) and [privacy policy](https://switcher.co.il/privacy-policy/). Switcher uses a connection without TLS. Use a unique password. Home Assistant stores these credentials in its configuration.",
+        "description": "Submitting creates a Switcher account. Read the [Terms of use]({terms_url}) and [privacy policy]({privacy_url}). Switcher uses a connection without TLS. Use a unique password. Home Assistant stores these credentials in its configuration.",
         "data": {
           "email": "Email",
           "nickname": "Display name",

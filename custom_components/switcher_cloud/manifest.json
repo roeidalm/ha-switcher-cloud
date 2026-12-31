@@ -1,10 +1,13 @@
 {
   "domain": "switcher_cloud",
   "name": "Switcher Cloud",
+  "after_dependencies": ["recorder"],
+  "categories": ["plugs_switches", "climate.water_heaters", "blinds_curtains"],
   "codeowners": [
     "@roeidalm"
   ],
   "config_flow": true,
+  "connectivity": ["cloud"],
   "documentation": "https://github.com/roeidalm/ha-switcher-cloud",
   "integration_type": "hub",
   "iot_class": "cloud_push",
