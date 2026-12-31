@@ -3,6 +3,7 @@ from homeassistant.const import Platform
 
 DOMAIN = "switcher_cloud"
 CONF_HTTP_REPORTS = "allow_http_reports"
+CONF_TARIFF = "default_tariff_ils_per_kwh"
 
 PLATFORMS: list[Platform] = [
     Platform.SWITCH,

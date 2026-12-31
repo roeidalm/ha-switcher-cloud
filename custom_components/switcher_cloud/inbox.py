@@ -6,7 +6,7 @@ import asyncio
 import base64
 import logging
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -37,11 +37,45 @@ def inbox_store(hass: HomeAssistant, entry_id: str) -> Store:
     return Store(hass, 1, f"{DOMAIN}.inbox.{entry_id}", private=True, atomic_writes=True)
 
 
+class SavedOnly(StaleSelection):
+    """The exact reviewed offer survives only in the cache and needs new consent."""
+
+
 @dataclass(frozen=True)
 class InboxView:
     offers: list[Invitation]
     remaining: int
     saved: set[str]
+    # Local use-until timestamps, bounded by both cache TTL and reported expiry.
+    expires: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class _Read:
+    """Accumulate one read in memory. Expanded pages may repeat earlier rows."""
+
+    attempted_at: int
+    categories: dict[str, str] = field(default_factory=dict)
+    first_rows: int = 0
+    pages: int = 0
+    remaining: int = 0
+
+    def summary(self, success: bool, actionable: int) -> dict[str, int | bool]:
+        counts = list(self.categories.values())
+        other = counts.count("other")
+        return {
+            "attempted_at": self.attempted_at,
+            "success": success,
+            "rows": len(counts),
+            "shares": len(counts) - other,
+            "actionable": actionable,
+            "resolved": counts.count("resolved"),
+            "expired": counts.count("expired"),
+            "other": other,
+            "remaining": self.remaining,
+            "pages": self.pages,
+            "first_rows": self.first_rows,
+        }
 
 
 class Inbox:
@@ -58,7 +92,9 @@ class Inbox:
         self._closed = False
         self._checked = 0
         self._failed = False
+        self._last_read: dict[str, int | bool] = {}
         self._last_push = 0
+        self._next_push = 0.0
         self._save_failed = False
 
     @property
@@ -125,26 +161,31 @@ class Inbox:
     @callback
     def push(self, unread: int) -> None:
         """Coalesce incoming counters. Fallback polling covers a missing signal."""
-        now = int(time.time())
-        if self.armed and unread > 0 and now - self._last_push >= 5:
-            self._last_push = now
+        if self._closed or unread <= 0:
+            return
+        self._last_push = int(time.time())
+        now = self.hass.loop.time()
+        if self.armed and now >= self._next_push:
+            self._next_push = now + 5
             self._schedule(1)
 
     async def _tick(self, _now: datetime) -> None:
         self._cancel = None
         if self._closed:
             return
+        previously_failed = self._failed
         try:
             async with self.lock:
-                await self._prune()
                 if self.armed:
                     await self._refresh()
+                elif not self._closed:
+                    await self._prune()
         except SwitcherAuthError:
             self._failed = True
             if not self._closed:
                 self.entry.async_start_reauth(self.hass)
         except (OSError, SwitcherApiError):
-            if not self._failed:
+            if not previously_failed:
                 _LOGGER.warning("Could not check the Switcher invitation inbox")
             self._failed = True
         finally:
@@ -188,6 +229,7 @@ class Inbox:
             "armed_until": self.data.get("until", 0),
             "last_check": self._checked,
             "last_check_failed": self._failed,
+            "last_read": self._last_read.copy(),
             "storage_failed": self._save_failed,
             "last_signal": self._last_push,
             "saved_count": len(self.data["offers"]),
@@ -205,8 +247,7 @@ class Inbox:
             if action == "start" and not self.armed:
                 self._check_account()
                 self.data["until"] = int(time.time()) + TTL
-                self._checked = self._last_push = 0
-                self._failed = False
+                self._next_push = 0.0
                 self.data["frames"] = {}
                 await self._save()
                 self._schedule(1)
@@ -216,7 +257,7 @@ class Inbox:
                 self._schedule(POLL)
             return self.status()
 
-    async def _page(self, limit: int, live: set[str]) -> int:
+    async def _page(self, limit: int, live: set[str], read: _Read) -> int:
         """Keep first replies even if the list shrinks on a subsequent read."""
         self._check_account()
         watching = self.armed
@@ -226,7 +267,6 @@ class Inbox:
         if self.client.uid and self.client.uid != self.data["uid"]:
             raise StaleSelection
         now = int(time.time())
-        self._checked = now
         frames = self.data["frames"]
         count, remaining = (
             INBOX_HEADER.unpack_from(body) if len(body) >= INBOX_HEADER.size else (None, None)
@@ -251,15 +291,21 @@ class Inbox:
                 frames["pending"] = frame
                 await self._save()
         try:
-            return await self._index(frame, live, watching)
+            return await self._index(frame, live, watching, read)
         except SwitcherApiError:
             if frames.pop("pending", None) is not None:
                 await self._save()
             raise
 
-    async def _index(self, frame: dict, live: set[str], watching: bool) -> int:
+    async def _index(
+        self, frame: dict, live: set[str], watching: bool, read: _Read | None = None
+    ) -> int:
         now = frame["at"]
         rows, remaining = parse_rows(base64.b64decode(frame["body"], validate=True))
+        if read is not None:
+            read.remaining = remaining
+            if rows:
+                read.pages += 1
         frames = self.data["frames"]
         offers, blocked = self.data["offers"], self.data["blocked"]
         dirty = frames.pop("pending", None) is not None
@@ -267,12 +313,19 @@ class Inbox:
             item = row.offer
             key = str(item.message_id)
             old = offers.get(key)
-            if watching and row.actionable and "first_share" not in frames:
-                frames["first_share"] = frame
-                dirty = True
             # Only a plausible absolute timestamp is usable as an upper bound.
             expires = row.expiry if row.expiry >= 1_000_000_000 else now + TTL
-            if not row.actionable or expires <= time.time():
+            expired = expires <= time.time()
+            if read is not None:
+                if not row.is_share:
+                    read.categories[key] = "other"
+                elif row.resolved:
+                    read.categories[key] = "resolved"
+                elif expired:
+                    read.categories[key] = "expired"
+                else:
+                    read.categories[key] = "pending"
+            if not row.actionable or expired:
                 if old or (row.is_share and row.resolved and key not in blocked):
                     offers.pop(key, None)
                     blocked[key] = {"until": now + TTL}
@@ -293,6 +346,8 @@ class Inbox:
                 offers[key] = {"offer": asdict(item), "until": min(expires, now + TTL)}
                 dirty = True
                 if watching:
+                    # Record the page that actually supplied a new usable offer.
+                    frames.setdefault("first_share", frame)
                     self.data["until"] = 0
             elif expires < old["until"]:
                 old["until"] = expires
@@ -308,26 +363,42 @@ class Inbox:
     def _view(self, live: set[str], remaining: int) -> InboxView:
         offers = self.data["offers"]
         return InboxView(
-            [Invitation(**r["offer"]) for r in offers.values()], remaining, offers.keys() - live
+            [Invitation(**r["offer"]) for r in offers.values()],
+            remaining,
+            offers.keys() - live,
+            {key: record["until"] for key, record in offers.items()},
         )
 
     async def _refresh(self) -> InboxView:
         live: set[str] = set()
-        remaining = await self._page(10, live)
-        if remaining and not self._closed:
-            try:
-                remaining = await self._page(min(100, 10 + remaining), live)
-            except Rejected:
-                pass
-        await self._prune()
-        self._failed = False
-        return self._view(live, remaining)
+        read = _Read(int(time.time()))
+        success = False
+        try:
+            self._check_account()
+            await self._prune()
+            remaining = await self._page(10, live, read)
+            read.first_rows = len(read.categories)
+            partial_failure = False
+            if remaining and not self._closed:
+                try:
+                    remaining = await self._page(min(100, 10 + remaining), live, read)
+                except Rejected:
+                    # Retain the first page, but do not report a clean full read.
+                    partial_failure = True
+            await self._prune()
+            success = not partial_failure
+            return self._view(live, remaining)
+        finally:
+            self._failed = not success
+            if success:
+                self._checked = int(time.time())
+            self._last_read = read.summary(success, len(live.intersection(self.data["offers"])))
 
     async def async_list(self, *, cached_only: bool = False) -> InboxView:
         async with self.lock:
-            self._check_account(cached_only=cached_only)
-            await self._prune()
             if cached_only:
+                self._check_account(cached_only=True)
+                await self._prune()
                 return self._view(set(), 0)
             return await self._refresh()
 
@@ -341,17 +412,19 @@ class Inbox:
     ) -> None:
         """Act only on an explicit, previously displayed or freshly matched choice."""
         async with self.lock:
-            self._check_account()
-            await self._prune()
             view = await self._refresh()
             match = next((o for o in view.offers if str(o.message_id) == key), None)
-            if (
-                match is None
-                or (selected is not None and selected != match)
-                or (key in view.saved and not allow_saved)
-            ):
+            if match is None or (selected is not None and selected != match):
                 raise StaleSelection
             self._check_account()
+            # A missing row on an incomplete read may have been resolved or
+            # replaced on an unseen page. Never offer or use saved consent here.
+            if key in view.saved and (view.remaining or self._failed):
+                raise StaleSelection
+            if key in view.saved and not allow_saved:
+                if selected == match and view.expires[key] > time.time():
+                    raise SavedOnly
+                raise StaleSelection
             # Mark pending before sending. Even an ambiguous socket failure
             # must not cause an automatic retry or a second concurrent answer.
             record = self.data["offers"].pop(key)

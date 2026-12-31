@@ -22,13 +22,17 @@ NOW = 1_800_000_000
 EMPTY = struct.pack("<HI", 0, 0)
 
 
-def page(*, kind=108, state=2, result=0, expiry=0, text=b"private text", remaining=0):
+def page(*, mid=73, kind=108, state=2, result=0, expiry=0, text=b"private text", remaining=0):
     row = bytearray(100)
-    struct.pack_into("<IHBBI", row, 0, 73, kind, 0, 0, 123)
+    struct.pack_into("<IHBBI", row, 0, mid, kind, 0, 0, 123)
     row[12:17] = b"offer"
     struct.pack_into("<BBIIIB", row, 62, state, 1, expiry, NOW, NOW, result)
     struct.pack_into("<H", row, 98, len(text))
     return struct.pack("<HI", 1, remaining) + row + text
+
+
+def combine(*pages, remaining=0):
+    return struct.pack("<HI", len(pages), remaining) + b"".join(p[6:] for p in pages)
 
 
 @pytest.fixture
@@ -163,8 +167,11 @@ async def test_saved_offer_requires_explicit_opt_in_and_only_one_answer(open_inb
     fetch.return_value = page()
     (selected,) = (await box.async_list()).offers
     fetch.return_value = EMPTY
-    with pytest.raises(StaleSelection):
+    with pytest.raises(inbox.SavedOnly):
         await box.async_respond("73", accept=True, selected=selected)
+    with pytest.raises(StaleSelection) as err:
+        await box.async_respond("73", accept=True)
+    assert not isinstance(err.value, inbox.SavedOnly)
     with pytest.raises(StaleSelection):
         await box.async_respond("74", accept=True, allow_saved=True)
     send.assert_not_called()
@@ -280,3 +287,156 @@ async def test_expiry_during_revalidation_fails_closed(open_inbox, fetch, send, 
     with pytest.raises(StaleSelection):
         await box.async_respond("73", accept=True, allow_saved=True)
     send.assert_not_called()
+
+
+async def test_manual_summary_distinguishes_empty_and_never_checked(open_inbox, fetch, clock):
+    box = await open_inbox()
+    assert (await box.async_watch("status"))["last_read"] == {}
+    fetch.assert_not_called()
+    await box.async_list()
+    summary = {
+        "attempted_at": NOW,
+        "success": True,
+        "rows": 0,
+        "first_rows": 0,
+        "shares": 0,
+        "actionable": 0,
+        "resolved": 0,
+        "expired": 0,
+        "other": 0,
+        "remaining": 0,
+        "pages": 0,
+    }
+    status = box.status()
+    assert status["last_read"] == summary
+    status["last_read"]["rows"] = 99
+    assert not status["last_check_failed"] and status["last_check"] == NOW
+    clock.return_value = NOW + 30
+    assert not (await box.async_list(cached_only=True)).offers
+    assert (await box.async_watch("status"))["last_read"] == summary
+    fetch.assert_called_once()
+
+
+async def test_distinct_counts_before_filtering_and_expanded_page(open_inbox, fetch, hass_storage):
+    box = await open_inbox()
+    first = page(mid=81, expiry=NOW + 3599)
+    second = page(mid=82)
+    fetch.side_effect = [
+        combine(first, second, remaining=3),
+        combine(
+            first,
+            page(mid=82, result=4),
+            page(mid=83, expiry=NOW),
+            page(mid=84, kind=401),
+            page(mid=85, expiry=NOW + 2 * inbox.TTL),
+        ),
+        EMPTY,
+    ]
+    view = await box.async_list()
+    assert view.expires == {"81": NOW + 3599, "85": NOW + inbox.TTL}
+    assert box.status()["last_read"] == {
+        "attempted_at": NOW,
+        "success": True,
+        "rows": 5,
+        "first_rows": 2,
+        "shares": 4,
+        "actionable": 2,
+        "resolved": 1,
+        "expired": 1,
+        "other": 1,
+        "remaining": 0,
+        "pages": 2,
+    }
+    assert not box.armed
+    assert "private text" not in str(box.status())
+    assert captures(box, hass_storage) == {}
+    saved = await box.async_list()
+    assert saved.saved == {"81", "85"} and saved.expires == view.expires
+    assert box.status()["last_read"]["actionable"] == 0
+    assert box.status()["saved_count"] == 2
+
+
+@pytest.mark.parametrize("error", [OSError(), Rejected(1), b"bad"])
+async def test_failed_manual_read_preserves_last_success(open_inbox, fetch, clock, error):
+    box = await open_inbox()
+    fetch.side_effect = [EMPTY, error, EMPTY]
+    await box.async_list()
+    clock.return_value = NOW + 8
+    with pytest.raises((SwitcherApiError, OSError)):
+        await box.async_list()
+    status = box.status()
+    assert status["last_check"] == NOW and status["last_check_failed"]
+    assert not status["last_read"]["success"]
+    assert status["last_read"]["attempted_at"] == NOW + 8
+    await box.async_list(cached_only=True)
+    assert (await box.async_watch("status"))["last_read"] == status["last_read"]
+    assert fetch.call_count == 2
+    await box.async_list()
+    assert box.status()["last_check"] == NOW + 8
+    assert not box.status()["last_check_failed"]
+
+
+async def test_first_page_preserved_when_expansion_rejected(open_inbox, fetch):
+    box = await open_inbox()
+    fetch.side_effect = [page(remaining=4), Rejected(7)]
+    view = await box.async_list()
+    assert len(view.offers) == 1 and view.remaining == 4
+    summary = box.status()["last_read"]
+    assert not summary["success"]
+    assert summary["rows"] == summary["first_rows"] == summary["pages"] == 1
+    assert summary["remaining"] == 4
+
+
+async def test_capture_waits_for_new_usable_share(open_inbox, fetch, hass_storage):
+    box = await open_inbox()
+    old = page(mid=73)
+    stale = combine(old, page(mid=74), page(mid=75, expiry=NOW))
+    fresh = page(mid=76)
+    fetch.side_effect = [combine(old, page(mid=74, result=4)), stale, fresh]
+    await box.async_list()
+    await box.async_watch("start")
+    await box.async_list()
+    assert box.armed
+    assert captures(box, hass_storage) == {"first": stale, "first_nonempty": stale}
+    view = await box.async_list()
+    assert not box.armed
+    assert captures(box, hass_storage)["first_share"] == fresh
+    # Retain distinct message IDs with the same text and sharing reference.
+    assert [offer.message_id for offer in view.offers] == [73, 76]
+    assert view.saved == {"73"}
+
+
+@pytest.mark.parametrize("allow_saved", [False, True])
+@pytest.mark.parametrize("expansion", [Rejected(7), page(mid=74, kind=401, remaining=1)])
+async def test_incomplete_read_blocks_saved_decisions(
+    open_inbox, fetch, send, allow_saved, expansion
+):
+    box = await open_inbox()
+    fetch.side_effect = [page(), page(mid=74, kind=401, remaining=2), expansion]
+    (selected,) = (await box.async_list()).offers
+    with pytest.raises(StaleSelection) as err:
+        await box.async_respond("73", accept=True, selected=selected, allow_saved=allow_saved)
+    assert not isinstance(err.value, inbox.SavedOnly)
+    assert (await box.async_list(cached_only=True)).saved == {"73"}
+    send.assert_not_called()
+
+
+async def test_signal_time_while_paused_and_monotonic_debounce(open_inbox, fetch, clock):
+    box = await open_inbox()
+    box.push(1)
+    assert box.status()["last_signal"] == NOW
+    assert not box.armed and box._cancel is None
+    await box.async_watch("start")
+    with (
+        patch.object(box, "_schedule") as schedule,
+        patch.object(box.hass.loop, "time", side_effect=[10.0, 10.1, 15.0]),
+    ):
+        box.push(2)
+        clock.return_value = NOW + 100
+        box.push(3)
+        schedule.assert_called_once_with(1)
+        clock.return_value = NOW - 100
+        box.push(4)
+        assert schedule.call_count == 2
+    assert box.status()["last_signal"] == NOW - 100
+    fetch.assert_not_called()

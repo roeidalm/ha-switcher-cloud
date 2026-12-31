@@ -29,7 +29,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 
 from .coordinator import SwitcherCloudConfigEntry, SwitcherCloudCoordinator
 from .devices import ENERGY_FAMILIES, Family, format_duration, model_code
-from .entity import ClockData, LocalClock, SwitcherCloudEntity, async_add_new_devices
+from .entity import ClockData, LocalClock, SwitcherCloudEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -149,18 +149,35 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     _migrate_power_sensors(hass, entry)
 
-    def factory(did: str, st: dict[str, Any]) -> list[SensorEntity]:
-        family = Family(st.get("family", "unknown"))
-        if family is Family.UNKNOWN:
-            return [SwitcherCloudUnsupportedModel(coordinator, did)]
-        if family not in ENERGY_FAMILIES | {Family.AIRCON}:
-            return []
-        return [
-            (SwitcherCloudTicker if desc.key in TICKING else SwitcherCloudSensor)(coordinator, did, desc)
-            for desc in SENSORS if desc.present(st)
-        ]
+    # A shared device may arrive before its first complete WorkStatus. Keep
+    # checking missing readings without recreating previously added sensors.
+    known: set[tuple[str, str]] = set()
 
-    async_add_new_devices(coordinator, entry, async_add_entities, factory)
+    @callback
+    def _discover() -> None:
+        new: list[SensorEntity] = []
+        for did, st in (coordinator.data or {}).items():
+            family = Family(st.get("family", "unknown"))
+            if family is Family.UNKNOWN:
+                key = (did, "unsupported_model")
+                if key not in known:
+                    new.append(SwitcherCloudUnsupportedModel(coordinator, did))
+                    known.add(key)
+                continue
+            if family not in ENERGY_FAMILIES and family is not Family.AIRCON:
+                continue
+            for desc in SENSORS:
+                key = (did, desc.key)
+                if key in known or not desc.present(st):
+                    continue
+                cls = SwitcherCloudTicker if desc.key in TICKING else SwitcherCloudSensor
+                new.append(cls(coordinator, did, desc))
+                known.add(key)
+        if new:
+            async_add_entities(new)
+
+    _discover()
+    entry.async_on_unload(coordinator.async_add_listener(_discover))
 
 
 def _migrate_power_sensors(hass: HomeAssistant, entry: SwitcherCloudConfigEntry) -> None:

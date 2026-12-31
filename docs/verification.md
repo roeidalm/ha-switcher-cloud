@@ -54,11 +54,13 @@ python3.14 -m venv .venv-smoke
 .venv/bin/python scripts/check_release.py
 ```
 
-The release passed 456 tests in the HA environment and 21 localhost transport tests. The isolated HA 2026.12.2 startup loaded an empty account, simulated one acceptance, discovered 30 device or circuit rows across 19 product identifiers, exposed 22 actions, displayed firmware metadata in Configure, created four read-only update entities and unloaded the entry. The command path coalesces concurrent account reads. A burst triggers a refresh after 2.25 seconds and an additional refresh if updates arrive during the first. Ambiguous writes are not replayed. Reconnect, timeout, authorization loss and malformed-response cases are covered by synthetic tests.
+The release passed 493 tests in the HA environment and 21 localhost transport tests. The isolated HA 2026.12.2 startup loaded an empty account, simulated one acceptance, discovered 30 device or circuit rows across 19 product identifiers, exposed 22 actions, displayed firmware metadata in Configure, created four read-only update entities and unloaded the entry. The command path coalesces concurrent account reads. A burst triggers a refresh after 2.25 seconds and an additional refresh if updates arrive during the first. Ambiguous writes are not replayed. Reconnect, timeout, authorization loss and malformed-response cases are covered by synthetic tests.
 
 The inbox tests simulate a read invitation disappearing from subsequent pages, a restart during decoding, duplicate decisions, an account change and expiry during revalidation. The isolated HA test reads the original saved bytes back from private storage before simulating the saved invitation flow.
 
 The target HA container reached the vendor TCP service. All integration modules imported with its installed dependencies. HA configuration validation succeeded, HA restarted healthy and the installed files matched the tagged Git tree. These checks do not verify real sign-in, receipt of an invitation or relay operation. The cloud connection lacks TLS. Treat the account credentials and HA backups as sensitive.
+
+The switch state follows reported values. A transient `pending_target` attribute exposes the requested state while a command is in progress. A timed request also needs an observed countdown consistent with a new run. The integration reports ambiguous results without resending. Recorder tests cover power, energy and current sensors that appear after initial setup.
 
 ## Live acceptance checklist
 

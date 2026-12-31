@@ -716,13 +716,15 @@
         "menu_options": {
           "inbox": "Invitations",
           "sharing": "Manage access to my devices",
-          "reports": "Cloud report privacy",
-          "browse": "History, costs and firmware"
+          "reports": "Tariff and report privacy",
+          "browse": "History, costs and firmware",
+          "inventory": "My devices and permissions",
+          "inbox_status": "Invitation watch and saved copies"
         }
       },
       "inbox": {
         "title": "Invitations",
-        "description": "Saved invitation IDs · {saved}\n\nSaved copies may have expired. Select an invitation and a decision. You must confirm on the next screen before sending a reply.\n\nAdditional unread messages · {remaining}",
+        "description": "Saved invitation IDs · {saved}\n\nSaved copies may have expired. Select an invitation and a decision. You must confirm on the next screen before sending a reply.\n\nAdditional unread messages · {remaining}\n\nEach label ends with the local copy deadline in Home Assistant time. The server may withdraw access earlier.",
         "data": {
           "invitation": "Invitation",
           "decision": "Accept or decline"
@@ -763,15 +765,16 @@
         }
       },
       "reports": {
-        "title": "Cloud reports",
-        "description": "Switcher serves reports over unencrypted HTTP. Manual cloud requests send a session token, account ID and device ID without TLS. Anyone able to observe the connection may gain access to the account. To use only local records, choose Home Assistant as the report source and leave this disabled.",
+        "title": "Tariff and report privacy",
+        "description": "Save an optional tariff for local estimates. You can override it in each report. Clear the field to remove the stored tariff.\n\nSwitcher serves reports over unencrypted HTTP. Manual cloud requests send a session token, account ID and device ID without TLS. Anyone able to observe the connection may gain access to the account. To use only local records, choose Home Assistant as the report source and leave this disabled.",
         "data": {
-          "allow_http_reports": "Allow cloud reports over unencrypted HTTP"
+          "allow_http_reports": "Allow cloud reports over unencrypted HTTP",
+          "default_tariff_ils_per_kwh": "Default tariff (₪ per kWh)"
         }
       },
       "browse": {
         "title": "Device reports",
-        "description": "Home Assistant shows recorded states and estimates based on the tariff you enter. Enable cloud reports under Cloud report privacy to choose Switcher as the source. Firmware always uses the device version and optional public catalog.",
+        "description": "Home Assistant shows recorded states and estimates based on the tariff you enter. Enable cloud reports under Tariff and report privacy to choose Switcher as the source. Firmware always uses the device version and optional public catalog.",
         "data": {
           "device": "Device or circuit",
           "report": "Report",
@@ -804,6 +807,17 @@
       "version": {
         "title": "Firmware",
         "description": "Installed version · {installed}\n\nPublic catalog · {latest}\n\nCatalog status · {status}\n\nA dash means the version is unknown. Installing over the cloud is unavailable."
+      },
+      "inventory": {
+        "title": "My devices and permissions",
+        "description": "Last account update succeeded · {success}\n\n● Online · ○ Offline · Firmware version · Number of accessible circuits\n\n**Owned by me**\n\n{owned}\n\n**Shared with me or without admin rights**\n\n{shared}\n\nThis view uses the last account update. Continue to return to the menu."
+      },
+      "inbox_status": {
+        "title": "Invitation watch and saved copies",
+        "description": "Watching until {watch} (a dash means paused) · Latest signal {signal}\n\nSaved copies {saved} · Storage OK {storage}\n\n**Latest inbox read since loading**\n\n{checked} · Success {success}\n\nFirst reply {first_rows} · Distinct messages {rows} · Shares {shares} · Actionable {actionable}\n\nResolved {resolved} · Expired {expired} · Other {other} · Remaining {remaining}\n\nStatus and saved copies do not fetch messages. Starting a watch replaces earlier captures and stores first replies that may include private messages. It stops after a new invitation or seven days. It never answers automatically.",
+        "data": {
+          "action": "Action"
+        }
       }
     },
     "error": {
@@ -814,7 +828,7 @@
       "rejected": "Switcher declined the request with code {code}.",
       "account_failed": "No confirmation from Switcher. Check the current state before retrying.",
       "stale": "This selection is no longer available. Refresh and choose again.",
-      "empty": "No pending invitations. Ask the owner to share with this exact email address.",
+      "empty": "No invitations are available here. Messages delivered to the app may be missing from the unread inbox. Check My devices and permissions for existing access.",
       "partial": "No invitations on this page. Additional unread messages exist.",
       "no_owned": "This account does not administer any devices.",
       "no_guests": "No other guests have access.",
@@ -825,7 +839,8 @@
       "history_dates": "Select a valid range from 1970 through today, with the start on or before the end.",
       "history_months": "Select at most 12 calendar months per monthly report.",
       "history_no_cost": "Switcher offers costs for plugs, heaters and complete lighting panels. Select a supported device with access to every circuit.",
-      "http_reports_disabled": "Unencrypted report requests are disabled. Select Home Assistant as the source where available, or review Cloud report privacy under Configure."
+      "http_reports_disabled": "Unencrypted report requests are disabled. Select Home Assistant as the source where available, or review Tariff and report privacy under Configure.",
+      "empty_saved": "No unexpired copies are saved. No messages were fetched."
     }
   },
   "selector": {
@@ -913,6 +928,15 @@
         "get_cost_report": "Electricity cost report",
         "get_monthly_costs": "Monthly electricity costs",
         "firmware_info": "Check firmware"
+      }
+    },
+    "watch_action": {
+      "options": {
+        "status": "Refresh local status",
+        "saved": "View saved copies",
+        "start": "Start watching and save responses",
+        "stop": "Stop watching",
+        "back": "Back to menu"
       }
     }
   }

@@ -8,7 +8,13 @@ This community fork extends [Shaul Bar-Lev’s Switcher Cloud](https://github.co
 4. Under **Settings → Devices & services → Add integration**, select **Switcher Cloud**. Sign in using the invited account. An empty account can receive invitations.
 5. Under **Configure → Invitations**, verify the invitation, choose accept or decline, and confirm. Access depends on the role granted by the owner. Check the model and state before operating any device.
 
+Under **Configure → My devices and permissions**, check the latest account snapshot for devices you own and those without admin access. The list groups circuits per device and shows online status and firmware. A shared device can appear even if there are no unread invitations.
+
 ## Watch for a new invitation
+
+Open **Configure → Invitation watch and saved copies** to review the local status, view saved offers or explicitly start or stop a watch. The latest read summary, also returned as `last_read` by a live `list_invitations` call, counts messages before filtering and distinguishes expired, resolved and actionable shares. It resets on reload. A cache-only call returns `last_read: null`. Each invitation's `use_until` is a Unix timestamp limiting local use. A message already delivered to another client can be absent from the unread inbox.
+
+If an offer disappears during the final check, the integration asks again before using the saved copy. It blocks saved-only decisions when the check is incomplete. Invitations with distinct message IDs stay separate even when they refer to the same share.
 
 Use the administrator action `switcher_cloud.watch_invitations` with your config entry and `action: start`. Check `action: status` for an armed watch, a successful first check, no storage failure and a first capture before requesting a new invitation. The watcher checks on an unread signal and every minute. It survives restarts and stops when it saves a new invitation, after seven days, or on `action: stop`. Starting a new watch after stopping resets the raw captures. Status and `list_invitations` with `cached_only: true` read only local data.
 

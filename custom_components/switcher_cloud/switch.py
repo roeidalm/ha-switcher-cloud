@@ -78,8 +78,7 @@ class SwitcherCloudSwitch(SwitcherCloudEntity, SwitchEntity):
     """Power switch keyed on the cloud device id (+ gang for wall switches)."""
 
     _attr_device_class = SwitchDeviceClass.SWITCH   # switcher_kis boiler class; services target it
-    # raw hex is for bug reports, not for the recorder on every state change
-    _unrecorded_attributes = frozenset({"work_status"})
+    _unrecorded_attributes = frozenset({"work_status", "pending_target"})
 
     def __init__(self, coordinator: SwitcherCloudCoordinator, did: str,
                  gang: int | None = None) -> None:
@@ -98,21 +97,16 @@ class SwitcherCloudSwitch(SwitcherCloudEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        # Optimistic: a commanded state shows at once, until the device confirms or the
-        # command fails. Only the switch does this; power and timers wait for the device.
-        pending = self.coordinator.pending.get((self._did, self._gang or 0))
-        if pending is not None:
-            return pending
-        st = self._st()
-        if self._gang and st.get("gangs"):
-            return bool(st["gangs"][self._gang])
-        on = st.get("on")
+        """Publish only observed transitions to automations and Recorder."""
+        on = SwitcherCloudCoordinator._gang_state(self._st(), self._gang)
         return None if on is None else bool(on)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        # raw device status, for bug reports on unverified families
-        return {"work_status": self._st().get("workstatus_hex")}
+        return {
+            "work_status": self._st().get("workstatus_hex"),
+            "pending_target": self.coordinator.pending.get((self._did, self._gang or 0)),
+        }
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -122,9 +116,13 @@ class SwitcherCloudSwitch(SwitcherCloudEntity, SwitchEntity):
         # that service call, so the state change records the user who did it.
         pending = self.coordinator.command_context.get(self._did)
         if pending and self.hass and self.hass.states.get(self.entity_id) is not None:
-            ctx, at = pending
-            was_on = self.hass.states.get(self.entity_id).state == "on"
-            if self.is_on != was_on and time.monotonic() - at < COMMAND_CONTEXT_TTL:
+            ctx, at, gang, target = pending
+            previous = self.hass.states.get(self.entity_id).state
+            if (
+                gang == (self._gang or 0) and self.is_on is target
+                and previous != ("on" if target else "off")
+                and time.monotonic() - at < COMMAND_CONTEXT_TTL
+            ):
                 self.async_set_context(ctx)
                 self.coordinator.command_context.pop(self._did, None)
         super()._handle_coordinator_update()

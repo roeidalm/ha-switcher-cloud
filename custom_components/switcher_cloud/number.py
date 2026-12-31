@@ -69,7 +69,6 @@ class SwitcherCloudRunTimer(SwitcherCloudEntity, NumberEntity, RestoreEntity):
             self._attr_translation_key = "line_run_timer"
             self._attr_mode = NumberMode.BOX
             self._attr_native_max_value = LIGHT_MAX_MINUTES
-        self._requested: int = 0
         self._clock = LocalClock(-1, coordinator, did)
         self._unsub_tick = None
 
@@ -90,14 +89,14 @@ class SwitcherCloudRunTimer(SwitcherCloudEntity, NumberEntity, RestoreEntity):
 
     def _resync(self) -> None:
         st = self._st()
-        self._clock.resync(st, int((st.get("remaining") or 0) if st.get("on") else 0))
+        if st.get("on") is False:
+            self._clock.resync(st, 0)
+        elif st.get("on") and st.get("remaining") is not None:
+            self._clock.resync(st, int(st["remaining"]))
 
     @callback
     def _handle_coordinator_update(self) -> None:
         self._resync()
-        # Once the device is off the request is spent.
-        if self._requested and not self._st().get("on"):
-            self._requested = 0
         super()._handle_coordinator_update()
 
     @callback
@@ -111,14 +110,14 @@ class SwitcherCloudRunTimer(SwitcherCloudEntity, NumberEntity, RestoreEntity):
 
     @property
     def native_value(self) -> float | None:
-        """Minutes left on the current run, counting down between polls on the
-        same local clock as the Remaining time sensor (so it is right after a
-        restart and for runs started from the app). 0 when off. Falls back to
-        the requested length until the device reports a remaining time."""
-        if not self._st().get("on"):
+        """Minutes left from the observed countdown, including zero at expiry."""
+        st = self._st()
+        if st.get("on") is False:
             return 0
-        remaining = self._clock.value() or 0
-        return -(-remaining // 60) if remaining > 0 else self._requested
+        if not st.get("on") or st.get("remaining") is None:
+            return None
+        remaining = self._clock.value()
+        return None if remaining is None else -(-remaining // 60)
 
     async def async_set_native_value(self, value: float) -> None:
         minutes = int(value)
@@ -128,12 +127,10 @@ class SwitcherCloudRunTimer(SwitcherCloudEntity, NumberEntity, RestoreEntity):
             # The light's own auto-off time takes precedence over a longer run.
             minutes = min(minutes, limit // 60)
         if minutes <= 0:
-            self._requested = 0
             await self.coordinator.async_set_switch(self._did, False, context=self._context)
         else:
             await self.coordinator.async_set_switch(
                 self._did, True, run_seconds=minutes * 60, context=self._context)
-            self._requested = minutes       # set after confirm so the reset can't race
         self.async_write_ha_state()
 
 

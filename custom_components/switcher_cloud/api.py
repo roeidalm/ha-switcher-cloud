@@ -875,7 +875,7 @@ class SwitcherClient:
         st["name"] = device.get("DeviceName")
         st["owner"] = str(device.get("UserType")) == "1"
         st["did"] = device.get("DID")
-        st["online"] = device.get("OnlineStatus") == 1
+        st["online"] = str(device.get("OnlineStatus")) == "1"
         st["dmac"] = device.get("DMAC")
         st["firmware"] = device.get("FirmwareVersion")
         st["product_features"] = device.get("ProductFeatures")

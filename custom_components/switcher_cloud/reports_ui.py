@@ -17,7 +17,7 @@ from homeassistant.helpers.selector import (
     SelectSelectorConfig,
 )
 
-from .const import CONF_HTTP_REPORTS, DOMAIN
+from .const import CONF_HTTP_REPORTS, CONF_TARIFF, DOMAIN
 
 _SERVICES = ["get_history", "get_cost_report", "get_monthly_costs", "firmware_info"]
 
@@ -92,7 +92,7 @@ def _summary(service: str, result: dict) -> tuple[str, dict[str, str]]:
 
 
 class ReportSteps:
-    """Offer only current account devices, and never persist the report or tariff."""
+    """Offer only current account devices, and keep per-report inputs transient."""
 
     _devices: dict[str, tuple[int, int]]
     _picked: str
@@ -185,7 +185,8 @@ class ReportSteps:
             if self._service == "get_history":
                 fields[vol.Required("page", default=1)] = _number(1, 10000, 1)
             elif self._source == "home_assistant":
-                fields[vol.Required("tariff_ils_per_kwh")] = _number(0, 1000, "any")
+                tariff = self.config_entry.options.get(CONF_TARIFF, vol.UNDEFINED)
+                fields[vol.Required("tariff_ils_per_kwh", default=tariff)] = _number(0, 1000, "any")
         return self.async_show_form(
             step_id="period", data_schema=vol.Schema(fields), last_step=False
         )

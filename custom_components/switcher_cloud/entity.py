@@ -148,11 +148,9 @@ class LocalClock:
                 return              # the stale copy from before the restart
         if self._dir < 0:
             hint = self._coordinator.run_hint.get(self._did)
+            # A confirmed extension allows an upward re-sync. Only the
+            # current observation may supply the seconds on the clock.
             hint_newer = bool(hint and hint[1] > self._seed_at)
-            if hint_newer and on and hint:
-                # we just asked for a timed run; the cloud copy may still be
-                # the previous run's, so seed from what we requested
-                device = max(device, hint[0] - int(time.monotonic() - hint[1]))
             seed = next_seed(device, local, on, self._last_device, hint_newer)
         else:
             # up-counter: a stale repeat is LOWER than the local clock, so a

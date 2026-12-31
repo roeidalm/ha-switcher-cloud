@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
+import voluptuous as vol
 
 pytest.importorskip("pytest_homeassistant_custom_component")
 from homeassistant import config_entries
@@ -239,3 +240,125 @@ async def test_saved_invitation_needs_explicit_review(hass, empty_account):
         assert result["type"] is FlowResultType.CREATE_ENTRY
         write.assert_called_once_with(empty_account.runtime_data.client, OFFER, accept=True)
         assert (await watch("stop"))["saved_count"] == 0
+
+
+@pytest.mark.parametrize("decision", ["accept", "decline"])
+async def test_live_offer_disappears_before_final_consent(hass, empty_account, decision):
+    opts = hass.config_entries.options
+    fid = (await opts.async_init(empty_account.entry_id))["flow_id"]
+    with (
+        patch("custom_components.switcher_cloud.inbox.fetch_page", side_effect=[PAGE, EMPTY, EMPTY]),
+        patch("custom_components.switcher_cloud.inbox.send_decision") as respond,
+    ):
+        await opts.async_configure(fid, {"next_step_id": "inbox"})
+        first = await opts.async_configure(fid, {"invitation": "21", "decision": decision})
+        assert first["step_id"] == "confirm"
+        review = await opts.async_configure(fid, {"confirm_action": decision})
+        assert review["step_id"] == "confirm_saved"
+        with pytest.raises(vol.Invalid):
+            review["data_schema"]({"confirm_action": decision})
+        respond.assert_not_called()
+        result = await opts.async_configure(fid, {"confirm_action": "saved_" + decision})
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        respond.assert_called_once_with(
+            empty_account.runtime_data.client, OFFER, accept=decision == "accept"
+        )
+
+
+async def test_local_watch_view_and_cached_offer(hass, empty_account):
+    params = {"config_entry_id": empty_account.entry_id}
+    with (
+        patch("custom_components.switcher_cloud.inbox.fetch_page", return_value=PAGE) as fetch,
+        patch("custom_components.switcher_cloud.inbox.send_decision") as respond,
+    ):
+        opts = hass.config_entries.options
+        fid = (await opts.async_init(empty_account.entry_id))["flow_id"]
+        first = await opts.async_configure(fid, {"next_step_id": "inbox_status"})
+        assert first["description_placeholders"]["rows"] == "—"
+        assert first["data_schema"]({}) == {"action": "status"}
+        assert first["description_placeholders"]["watch"] == "—"
+        fetch.assert_not_called()
+        live = await hass.services.async_call(
+            DOMAIN, "list_invitations", params, blocking=True, return_response=True
+        )
+        assert live["last_read"]["actionable"] == 1
+        assert live["invitations"][0]["use_until"] > live["last_read"]["attempted_at"]
+        state = await opts.async_configure(fid, {"action": "status"})
+        assert state["description_placeholders"]["first_rows"] == "1"
+        assert state["description_placeholders"]["shares"] == "1"
+        assert OFFER.content not in str(state["description_placeholders"])
+        copies = await opts.async_configure(fid, {"action": "saved"})
+        assert copies["description_placeholders"] == {"saved": "#21", "remaining": "—"}
+        confirm = await opts.async_configure(fid, {"invitation": "21", "decision": "accept"})
+        assert confirm["step_id"] == "confirm_saved"
+        cached = await hass.services.async_call(
+            DOMAIN, "list_invitations", {**params, "cached_only": True},
+            blocking=True, return_response=True,
+        )
+        assert cached["last_read"] is None
+        assert not empty_account.runtime_data.inbox.armed
+        fetch.assert_called_once()
+        respond.assert_not_called()
+
+
+async def test_watch_options_require_explicit_start(hass, empty_account):
+    opts = hass.config_entries.options
+    fid = (await opts.async_init(empty_account.entry_id))["flow_id"]
+    with patch("custom_components.switcher_cloud.inbox.fetch_page") as fetch:
+        await opts.async_configure(fid, {"next_step_id": "inbox_status"})
+        state = await opts.async_configure(fid, {"action": "start"})
+        assert state["description_placeholders"]["watch"] != "—"
+        state = await opts.async_configure(fid, {"action": "stop"})
+        assert state["description_placeholders"]["watch"] == "—"
+        result = await opts.async_configure(fid, {"action": "saved"})
+        assert result["reason"] == "empty_saved"
+        fetch.assert_not_called()
+
+
+async def test_inventory_local_only_and_safe_rendering(hass, empty_account):
+    co = empty_account.runtime_data
+    co.data = {
+        "2": {"did_int": 2, "owner": False, "name": "אורח [x](bad)\n# TEST`",
+              "device_type": "030b", "firmware": "011a", "online": True},
+        "3:1": {"did_int": 3, "owner": True, "name": "My panel", "device_type": "0F05"},
+        "3:2": {"did_int": 3, "owner": True, "name": "Line 2", "device_type": "0F05"},
+    }
+    opts = hass.config_entries.options
+    fid = (await opts.async_init(empty_account.entry_id))["flow_id"]
+    with patch.object(co, "async_refresh") as reload_account:
+        page = await opts.async_configure(fid, {"next_step_id": "inventory"})
+        data = page["description_placeholders"]
+        assert "×2" in data["owned"] and "My panel" in data["owned"]
+        assert "אורח" in data["shared"] and "Touch" in data["shared"] and "v1.26" in data["shared"]
+        assert "אורח" not in data["owned"] and "My panel" not in data["shared"]
+        assert "](" not in data["shared"] and "\n" not in data["shared"]
+        assert data["shared"].count("`") == 2
+        assert (await opts.async_configure(fid, {}))["step_id"] == "init"
+        reload_account.assert_not_called()
+
+
+@pytest.mark.parametrize("price", [0, 0.61531])
+async def test_tariff_prefill_and_removal(hass, empty_account, price):
+    key = "default_tariff_ils_per_kwh"
+    opts = hass.config_entries.options
+    fid = (await opts.async_init(empty_account.entry_id))["flow_id"]
+    await opts.async_configure(fid, {"next_step_id": "reports"})
+    await opts.async_configure(fid, {key: price, "allow_http_reports": False})
+    assert empty_account.options[key] == price
+    empty_account.runtime_data.data = {"1": {"did_int": 1}}
+    fid = (await opts.async_init(empty_account.entry_id))["flow_id"]
+    await opts.async_configure(fid, {"next_step_id": "browse"})
+    page = await opts.async_configure(fid, {"device": "1", "report": "get_cost_report"})
+    assert page["data_schema"]({})["tariff_ils_per_kwh"] == price
+    assert page["data_schema"]({"tariff_ils_per_kwh": 1})["tariff_ils_per_kwh"] == 1
+    assert empty_account.options[key] == price
+    fid = (await opts.async_init(empty_account.entry_id))["flow_id"]
+    await opts.async_configure(fid, {"next_step_id": "reports"})
+    await opts.async_configure(fid, {"allow_http_reports": False})
+    assert key not in empty_account.options
+
+
+def test_online_flag_as_string():
+    row = {"DID": 123, "DeviceType": "03FE", "OnlineStatus": "1"}
+    assert SwitcherClient.device_state(row)["online"] is True
+    assert SwitcherClient.device_state({**row, "OnlineStatus": "0"})["online"] is False

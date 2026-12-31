@@ -43,10 +43,12 @@ def register_invitations(hass: HomeAssistant) -> None:
                             "content": item.content,
                             "created": item.created,
                             "saved_only": str(item.message_id) in view.saved,
+                            "use_until": view.expires.get(str(item.message_id)),
                         }
                         for item in view.offers
                     ],
                     "remaining_messages": view.remaining,
+                    "last_read": None if call.data["cached_only"] else co.inbox.status()["last_read"],
                 }
             await co.inbox.async_respond(
                 call.data["message_id"],

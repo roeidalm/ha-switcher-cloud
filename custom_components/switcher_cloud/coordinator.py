@@ -60,6 +60,28 @@ ACTIVE_SCAN_INTERVAL = 15  # s while any boiler is on: catches the self-off prom
 type SwitcherCloudConfigEntry = ConfigEntry["SwitcherCloudCoordinator"]
 
 
+def _timer_confirmed(before: dict | None, current: dict, seconds: int, started: float) -> bool:
+    """Look for a fresh countdown, not just an already-on relay or its old timer."""
+    remaining = current.get("remaining")
+    # The command can take time to arrive and the cloud can repeat its first
+    # sample. Allow elapsed time and the same 3 s skew as the local clock.
+    window = int(time.monotonic() - started) + 3
+    if type(remaining) is not int or not max(1, seconds - window) <= remaining <= seconds:
+        return False
+    if before is None:
+        return True  # Already confirmed, still checking the timer during the power wait.
+    previous = before.get("remaining")
+    if not before.get("on") or previous is None or not 0 <= previous - remaining <= window:
+        return True
+    # An existing countdown could have reached this value by itself. Only
+    # accept that overlap if the run restarted or delay mode just activated.
+    elapsed, old_elapsed = current.get("secs_on"), before.get("secs_on")
+    return (
+        before.get("isdelay") == 0 and current.get("isdelay") == 1
+        or elapsed is not None and old_elapsed is not None and 0 <= elapsed < old_elapsed
+    )
+
+
 class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     """Polls the cloud for device list + WorkStatus; pushes trigger refreshes.
 
@@ -83,20 +105,13 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
         # did -> event set by any 0x0103 push while a confirm loop waits on it
         self._push_events: dict[str, asyncio.Event] = {}
         self._failures = 0
-        # did -> (seconds, monotonic time) of the last timed run we requested;
-        # the countdown sensor seeds from it so an extended run is not clipped
-        # by a stale cloud value.
+        # First observed (remaining seconds, monotonic time) of a confirmed
+        # timed run. Allows clocks to accept extensions without guessing.
         self.run_hint: dict[str, tuple[int, float]] = {}
-        # did -> (HA context of the service call that last switched the device,
-        # monotonic time). The switch entity stamps its confirmed on/off state
-        # write with it, so "who turned the boiler on" survives a command that
-        # came through the run timer number or the water heater rather than the
-        # switch itself (HA only hands the context to the entity it targeted).
-        self.command_context: dict[str, tuple[Context, float]] = {}
-        # (did, gang) -> the on/off a command asked for, until the device
-        # reports it or the command fails. The switch shows it at once; the
-        # readings (power, timers) stay the device's own and arrive with the
-        # confirm, so a quick flip of the switch never fakes a measurement.
+        # Only the command holding the per-device lock can claim a matching
+        # switch transition. Its context may come from a different HA entity.
+        self.command_context: dict[str, tuple[Context, float, int, bool]] = {}
+        # Latest requested target per line, kept separate from reported state.
         self.pending: dict[tuple[str, int], bool] = {}
         self._pending_commands: dict[tuple[str, int], object] = {}
         self._poll_future: asyncio.Future[dict[str, dict[str, Any]]] | None = None
@@ -211,22 +226,25 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
     async def async_set_switch(self, did: str, on: bool, gang: int | None = None,
                                run_seconds: int = 0, context: Context | None = None) -> None:
         """Send on/off for the device's family, then poll until the device
-        reports the new state. The switch alone shows the pending command.
+        reports the new state. Pending targets are diagnostic attributes only.
         `gang` selects a line on multi-gang wall switches (0/None = all).
         `run_seconds` > 0 = timed run (boost): the device turns itself off after
         that many seconds (S216/bath heater isdelay/delayTime; plug isdelay).
         `context` is the HA context of the calling service, see command_context."""
         self.require_device(did)
-        if context is not None:
-            self.command_context[did] = (context, time.monotonic())
         key = (did, gang or 0)
         self._pending_commands[key] = token = object()
         self.pending[key] = on
         self.async_update_listeners()
         try:
-            await self._set_switch(did, on, gang, run_seconds)
+            async with self._command_locks.setdefault(did, asyncio.Lock()):
+                if context is not None:
+                    self.command_context[did] = (context, time.monotonic(), key[1], on)
+                try:
+                    await self._set_switch(did, on, gang, run_seconds)
+                finally:
+                    self.command_context.pop(did, None)
         finally:
-            # Confirmed, failed or timed out: from here the device's own state rules.
             # A newer command queued behind this one keeps its own pending state.
             if self._pending_commands.get(key) is token:
                 del self._pending_commands[key]
@@ -234,50 +252,66 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
                 self.async_update_listeners()
 
     async def _set_switch(self, did: str, on: bool, gang: int | None, run_seconds: int) -> None:
-        async with self._command_locks.setdefault(did, asyncio.Lock()):
-            st = self.require_device(did)
-            fam = Family(st.get("family", "unknown"))
-            pwd_plain = st.get("device_pwd") or ""
-            pwd = self.client.pwd_block(pwd_plain)
-            uid = self.client.uid
-            d = st["did_int"]
-            secs = max(0, int(run_seconds)) if on else 0
-            single = None
-            if fam is Family.ON_WALL:
-                body = body_onwall(d, uid, pwd, on, isdelay=secs)
-            elif fam is Family.BATH_HEATER:
-                body = body_bath_heater(d, uid, pwd, on, delay=secs)
-            elif fam in (Family.PLUG, Family.MIX):
-                ln, lt = st.get("line_no", 0), st.get("line_type", 0)
-                if fam is Family.MIX and lt != LIGHT_LINE:
-                    raise HomeAssistantError(translation_domain=DOMAIN,
-                                             translation_key="device_unavailable")
-                if ln == 0 and lt == 0:
-                    # single-line plug: app uses the key2_50-wrapped body
-                    body = body_plug_single(d, uid, pwd_plain, on, isdelay=secs)
-                    single = d
-                else:
-                    body = body_plug(d, uid, pwd, on, ln, lt, isdelay=secs,
-                                     autoclosing=st.get("autoclosing") or 0)
-            elif fam is Family.SWITCH:
-                body = body_switch(d, uid, pwd, gang or 0, on)
-            elif fam is Family.LIGHT:
-                body = body_light_toggle(d, uid, pwd, on)
+        st = self.require_device(did)
+        fam = Family(st.get("family", "unknown"))
+        pwd_plain = st.get("device_pwd") or ""
+        pwd = self.client.pwd_block(pwd_plain)
+        uid = self.client.uid
+        d = st["did_int"]
+        secs = max(0, int(run_seconds)) if on else 0
+        if secs and (
+            not st.get("timed")
+            or fam not in (Family.ON_WALL, Family.BATH_HEATER, Family.PLUG, Family.MIX)
+            or (fam in (Family.PLUG, Family.MIX) and st.get("line_type") and not st.get("line_no"))
+        ):
+            # A line-type-only plug command encodes auto-shutdown, not a timer.
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_timed")
+        single = None
+        if fam is Family.ON_WALL:
+            body = body_onwall(d, uid, pwd, on, isdelay=secs)
+        elif fam is Family.BATH_HEATER:
+            body = body_bath_heater(d, uid, pwd, on, delay=secs)
+        elif fam in (Family.PLUG, Family.MIX):
+            ln, lt = st.get("line_no", 0), st.get("line_type", 0)
+            if fam is Family.MIX and lt != LIGHT_LINE:
+                raise HomeAssistantError(translation_domain=DOMAIN,
+                                         translation_key="device_unavailable")
+            if ln == 0 and lt == 0:
+                # single-line plug: app uses the key2_50-wrapped body
+                body = body_plug_single(d, uid, pwd_plain, on, isdelay=secs)
+                single = d
             else:
-                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unsupported",
-                                         translation_placeholders={"family": fam.value})
-            if secs:
-                self.run_hint[did] = (secs, time.monotonic())
-            elif not on:
-                self.run_hint.pop(did, None)
-            try:
-                await self._send_and_confirm(
-                    did, body, lambda s: self._gang_state(s, gang) == on,
-                    single_did=single, relation_did=d if fam is Family.MIX else None,
-                )
-            except (HomeAssistantError, asyncio.CancelledError):
-                self.run_hint.pop(did, None)
-                raise
+                body = body_plug(d, uid, pwd, on, ln, lt, isdelay=secs,
+                                 autoclosing=st.get("autoclosing") or 0)
+        elif fam is Family.SWITCH:
+            body = body_switch(d, uid, pwd, gang or 0, on)
+        elif fam is Family.LIGHT:
+            body = body_light_toggle(d, uid, pwd, on)
+        else:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unsupported",
+                                     translation_placeholders={"family": fam.value})
+
+        started = time.monotonic()
+        self.run_hint.pop(did, None)
+
+        def confirmed(current: dict[str, Any]) -> bool:
+            if self._gang_state(current, gang) != on:
+                return False
+            if not secs:
+                return True
+            if not _timer_confirmed(None if did in self.run_hint else st, current, secs, started):
+                return False
+            self.run_hint.setdefault(did, (current["remaining"], time.monotonic()))
+            return True
+
+        try:
+            await self._send_and_confirm(
+                did, body, confirmed,
+                single_did=single, relation_did=d if fam is Family.MIX else None,
+            )
+        except (HomeAssistantError, asyncio.CancelledError):
+            self.run_hint.pop(did, None)
+            raise
 
     async def async_set_auto_shutdown(self, did: str, seconds: int) -> None:
         """Set the device's auto-shutdown limit.
@@ -339,9 +373,9 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
 
     @staticmethod
     def _gang_state(st: dict, gang: int | None) -> bool | None:
-        if gang and st.get("gangs"):
-            g = st["gangs"]
-            return g[gang] if gang < len(g) else None
+        if gang:
+            g = st.get("gangs") or ()
+            return g[gang] if 0 < gang < len(g) else None
         return st.get("on")
 
     async def _send_and_confirm(self, did: str, body: bytes,
@@ -369,6 +403,9 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
         # the scheduled poll), publishing once when the requested state shows.
         # The device ack arrives as a 0x0103 push, so wait for that and fall
         # back to a poll every CONFIRM_INTERVAL if it does not come.
+        # An account poll already running when send returned may describe
+        # the device before this command. Let its existing waiters finish it.
+        pre_send_poll = self._poll_future
         start = self.hass.loop.time()
         deadline = start + CONFIRM_TIMEOUT
         power_wait = False
@@ -378,6 +415,8 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
                 delay = CONFIRM_INTERVAL if fast else CONFIRM_SLOW_INTERVAL
                 await asyncio.wait_for(event.wait(), min(delay, deadline - self.hass.loop.time()))
             event.clear()
+            if pre_send_poll is not None and not pre_send_poll.done():
+                continue
             try:
                 async with asyncio.timeout_at(deadline):
                     data = await self._poll()
@@ -405,8 +444,13 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
                 if power_wait and st.get("power_raw") == 0:
                     continue
                 return
-        if not power_wait:
-            raise SwitcherApiError("No confirmation from the device. Check its state before retrying.")
+            # A newer status contradicts the earlier zero-power confirmation.
+            power_wait = False
+        if power_wait and not self._stopped:
+            st = self.require_device(did)
+            if done is None or done(st):
+                return
+        raise SwitcherApiError("No confirmation from the device. Check its state before retrying.")
 
     @callback
     def _login_issue(self, rejected: tuple[int, float] | None) -> None:

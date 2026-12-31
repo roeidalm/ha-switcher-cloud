@@ -8,13 +8,17 @@ import pytest
 
 pytest.importorskip("pytest_homeassistant_custom_component")
 
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.switcher_cloud import coordinator as module
+from custom_components.switcher_cloud import entity
 from custom_components.switcher_cloud.const import CONF_ACCOUNT, CONF_PASSWORD, DOMAIN
 from custom_components.switcher_cloud.cover import SwitcherCloudCover
-from custom_components.switcher_cloud.switch import SwitcherCloudChildLock
+from custom_components.switcher_cloud.number import SwitcherCloudRunTimer
+from custom_components.switcher_cloud.switch import SwitcherCloudChildLock, SwitcherCloudSwitch
+from custom_components.switcher_cloud.water_heater import SwitcherCloudWaterHeater
 
 
 @pytest.fixture
@@ -95,6 +99,112 @@ async def test_confirm_observes_revocation_without_retry(coord):
     assert exc.value.translation_key == "device_unavailable"
     assert not coord.data and not coord.run_hint
     coord.client.poll.assert_called_once()
+
+
+@pytest.mark.parametrize("initial", [True, False])
+async def test_failed_control_never_changes_reported_switch_state(coord, initial):
+    coord.data["1"]["on"] = initial
+    switch = SwitcherCloudSwitch(coord, "1")
+    seen = []
+    coord.async_add_listener(
+        lambda: seen.append((switch.is_on, switch.extra_state_attributes["pending_target"]))
+    )
+    coord.client.send_control.side_effect = module.SwitcherApiError("refused")
+    with pytest.raises(HomeAssistantError):
+        await coord.async_set_switch("1", not initial, context=Context())
+    assert seen == [(initial, not initial), (initial, None)]
+    assert not coord.command_context
+
+
+async def test_confirmation_skips_an_inflight_pre_send_snapshot(coord, hass):
+    old = coord._poll_future = hass.loop.create_future()
+    stale = {"1": {**coord.data["1"], "on": True, "power_raw": 100}}
+    fresh = {"1": {**coord.data["1"], "on": True, "power_raw": 2000}}
+    hass.loop.call_later(0.02, old.set_result, stale)
+    coord.client.poll.side_effect = lambda: fresh
+    await coord.async_set_switch("1", True)
+    coord.client.poll.assert_called_once()
+    assert coord.data == fresh
+
+
+async def test_newer_off_status_invalidates_zero_watt_confirmation(coord, monkeypatch):
+    monkeypatch.setattr(module, "POWER_WAIT", 0.05)
+    readings = iter([True])
+    coord.client.poll.side_effect = lambda: {
+        "1": {**coord.data["1"], "on": next(readings, False), "power_raw": 0}
+    }
+    with pytest.raises(HomeAssistantError) as exc:
+        await coord.async_set_switch("1", True)
+    assert exc.value.translation_key == "command_failed"
+    assert coord.data["1"]["on"] is False
+    coord.client.send_control.assert_called_once()
+
+
+@pytest.mark.parametrize("remaining", [None, 0, 1200, 600, 599])
+async def test_existing_run_or_missing_countdown_cannot_confirm_timer(coord, remaining):
+    coord.data["1"].update(family="plug", on=True, remaining=600)
+    coord.client.poll.side_effect = lambda: {
+        "1": {**coord.data["1"], "remaining": remaining}
+    }
+    with pytest.raises(HomeAssistantError) as exc:
+        await coord.async_set_switch("1", True, run_seconds=600)
+    assert exc.value.translation_key == "command_failed"
+    assert not coord.run_hint and not coord.pending
+    coord.client.send_control_single.assert_called_once()
+
+
+@pytest.mark.parametrize("profile", [
+    {"family": "plug"}, {"family": "on_wall"}, {"family": "bath_heater"},
+    {"family": "mix", "line_type": 3, "line_no": 1, "boiler": False},
+])
+async def test_timer_waits_for_observed_extension_and_stays_zero_at_expiry(
+    coord, profile, monkeypatch
+):
+    coord.data["1"].update(**profile, on=True, remaining=120)
+    timer = SwitcherCloudRunTimer(coord, "1")
+    timer._resync()
+    coord.async_add_listener(timer._resync)
+    monkeypatch.setattr(timer, "async_write_ha_state", Mock())
+    observed = []
+
+    def poll():
+        observed.append(timer.native_value)
+        return {"1": {**coord.data["1"], "remaining": 120 if len(observed) == 1 else 598}}
+
+    coord.client.poll.side_effect = poll
+    await timer.async_set_native_value(10)
+    assert observed == [2, 2]
+    assert timer._clock.value() == 598
+    assert timer.native_value == 10
+    clock = Mock()
+    clock.monotonic.return_value = module.time.monotonic() + 600
+    monkeypatch.setattr(entity, "time", clock)
+    timer._resync()
+    assert timer.native_value == 0
+    coord.data["1"]["remaining"] = None
+    timer._resync()
+    assert timer.native_value is None
+    coord.data["1"]["remaining"] = 598
+    timer._resync()
+    assert timer.native_value == 0
+
+
+async def test_line_type_only_plug_cannot_encode_timer(coord):
+    coord.data["1"].update(family="plug", line_no=0, line_type=3)
+    with pytest.raises(ServiceValidationError) as exc:
+        await coord.async_set_switch("1", True, run_seconds=600)
+    assert exc.value.translation_key == "not_timed"
+    coord.client.send_control.assert_not_called()
+    coord.client.send_control_single.assert_not_called()
+
+
+async def test_unknown_operation_cannot_switch_on_heater(coord):
+    heater = SwitcherCloudWaterHeater(coord, "1")
+    heater.entity_id = "water_heater.test"
+    with pytest.raises(ServiceValidationError) as exc:
+        await heater.async_set_operation_mode("eco")
+    assert exc.value.translation_key == "not_valid_operation_mode"
+    assert not coord.client.method_calls
 
 
 async def test_one_account_poll_for_concurrent_waiters(coord, hass, monkeypatch):

@@ -14,6 +14,8 @@ The actions use calendar dates in Home Assistant's configured time zone. Both en
 
 Set `source: home_assistant` to query Recorder without sending a report request to Switcher. Local history follows the selected switch, light, cover or climate entity even after a rename. Each row contains the state, the change timestamp and available position or climate settings. A change recorded by Home Assistant may be later than the physical operation.
 
+In **Configure → Tariff and report privacy** you can save an optional price for the account. It prefills local report forms and can be overridden for one report. Clear the field to remove the default. Service calls still require an explicit tariff.
+
 For a local cost report or monthly comparison supply your tariff in **shekels per kWh**. This example uses a sample price. Replace it with your price and change the account and device IDs.
 
 ```yaml

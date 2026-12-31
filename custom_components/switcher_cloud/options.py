@@ -25,9 +25,11 @@ from .account import (
     revoke,
     share,
 )
+from .account_ui import AccountSteps, local_time
 from .api import SwitcherApiError, SwitcherAuthError
-from .const import CONF_HTTP_REPORTS
-from .reports_ui import ReportSteps
+from .const import CONF_HTTP_REPORTS, CONF_TARIFF
+from .inbox import SavedOnly
+from .reports_ui import ReportSteps, _number
 
 
 def valid_email(value: str) -> bool:
@@ -38,11 +40,13 @@ def valid_email(value: str) -> bool:
     )
 
 
-class ManagementFlow(ReportSteps, OptionsFlow):
+class ManagementFlow(AccountSteps, ReportSteps, OptionsFlow):
     """Keep transient user lists and invitations in memory during the flow only."""
 
     _offers: dict[str, Invitation]
     _saved: set[str]
+    _labels: dict[str, str]
+    _require_new_choice = False
     _members: dict[str, Member]
     _selection: str
     _operation: str
@@ -55,20 +59,29 @@ class ManagementFlow(ReportSteps, OptionsFlow):
         if self.config_entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="unavailable")
         return self.async_show_menu(
-            step_id="init", menu_options=["inbox", "browse", "sharing", "reports"]
+            step_id="init",
+            menu_options=["inventory", "inbox", "inbox_status", "browse", "sharing", "reports"],
         )
 
     async def async_step_reports(self, user_input=None) -> ConfigFlowResult:
         """Keep opt-in for the vendor's unencrypted report endpoint per account."""
         if user_input is not None:
-            return self.async_create_entry(
-                title="",
-                data={**self.config_entry.options, CONF_HTTP_REPORTS: user_input[CONF_HTTP_REPORTS]},
-            )
+            options = dict(self.config_entry.options)
+            options[CONF_HTTP_REPORTS] = user_input[CONF_HTTP_REPORTS]
+            options.pop(CONF_TARIFF, None)
+            if user_input.get(CONF_TARIFF) is not None:
+                options[CONF_TARIFF] = user_input[CONF_TARIFF]
+            return self.async_create_entry(title="", data=options)
         enabled = self.config_entry.options.get(CONF_HTTP_REPORTS, False)
+        tariff = self.config_entry.options.get(CONF_TARIFF)
         return self.async_show_form(
             step_id="reports",
-            data_schema=vol.Schema({vol.Required(CONF_HTTP_REPORTS, default=enabled): bool}),
+            data_schema=vol.Schema({
+                vol.Optional(
+                    CONF_TARIFF, description={"suggested_value": tariff} if tariff is not None else {}
+                ): _number(0, 1000, "any"),
+                vol.Required(CONF_HTTP_REPORTS, default=enabled): bool,
+            }),
         )
 
     async def _job(self, method, *args, **kwargs) -> Any:
@@ -90,28 +103,40 @@ class ManagementFlow(ReportSteps, OptionsFlow):
             if self._selection not in self._offers or self._operation not in ("accept", "decline"):
                 return self.async_abort(reason="stale")
             return await self.async_step_confirm()
+        return await self._show_inbox(cached_only=False)
+
+    async def _show_inbox(self, *, cached_only: bool) -> ConfigFlowResult:
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="unavailable")
         try:
-            view = await self.config_entry.runtime_data.inbox.async_list()
+            view = await self.config_entry.runtime_data.inbox.async_list(cached_only=cached_only)
+        except StaleSelection:
+            return self.async_abort(reason="stale")
         except SwitcherAuthError:
             self.config_entry.async_start_reauth(self.hass)
             return self.async_abort(reason="account_failed")
         except (SwitcherApiError, OSError):
             return self.async_abort(reason="account_failed")
         if not view.offers:
+            if cached_only:
+                return self.async_abort(reason="empty_saved")
             return self.async_abort(reason="partial" if view.remaining else "empty")
         self._offers = {str(item.message_id): item for item in view.offers}
         self._saved = view.saved
+        self._require_new_choice = False
+        self._labels = {
+            key: f"{item.label} · {local_time(view.expires.get(key))}"
+            for key, item in self._offers.items()
+        }
         return self.async_show_form(
             step_id="inbox",
             description_placeholders={
-                "remaining": str(view.remaining),
+                "remaining": "—" if cached_only else str(view.remaining),
                 "saved": ", ".join(f"#{key}" for key in sorted(view.saved)) or "—",
             },
             data_schema=vol.Schema(
                 {
-                    vol.Required("invitation"): vol.In(
-                        {key: item.label for key, item in self._offers.items()}
-                    ),
+                    vol.Required("invitation"): vol.In(self._labels),
                     vol.Required("decision"): SelectSelector(
                         SelectSelectorConfig(
                             options=["accept", "decline"], translation_key="decision"
@@ -205,9 +230,10 @@ class ManagementFlow(ReportSteps, OptionsFlow):
         """Only display server text in a selector label, never as Markdown."""
         op = self._operation
         saved = op in ("accept", "decline") and self._selection in self._saved
+        choice = f"saved_{op}" if self._require_new_choice else op
         if user_input is None:
             if op in ("accept", "decline"):
-                label = self._offers[self._selection].label
+                label = self._labels[self._selection]
             elif op == "invite":
                 label = f"{self._device_name} → {self._recipient}"
             else:
@@ -217,11 +243,11 @@ class ManagementFlow(ReportSteps, OptionsFlow):
                 step_id="confirm_saved" if saved else "confirm",
                 data_schema=vol.Schema(
                     {
-                        vol.Required("confirm_action"): vol.In({op: f"{op.upper()} · {label}"}),
+                        vol.Required("confirm_action"): vol.In({choice: f"{op.upper()} · {label}"}),
                     }
                 ),
             )
-        if user_input.get("confirm_action") != op:
+        if user_input.get("confirm_action") != choice:
             return self.async_abort(reason="stale")
         try:
             if op in ("accept", "decline"):
@@ -237,6 +263,12 @@ class ManagementFlow(ReportSteps, OptionsFlow):
                 await self._job(revoke, self._device_id, self._members[self._selection])
             else:
                 return self.async_abort(reason="stale")
+        except SavedOnly:
+            # The first consent was for a live offer. Require a different form
+            # value so a duplicate submit cannot act on a saved copy.
+            self._saved.add(self._selection)
+            self._require_new_choice = True
+            return await self.async_step_confirm()
         except StaleSelection:
             return self.async_abort(reason="stale")
         except SwitcherAuthError:

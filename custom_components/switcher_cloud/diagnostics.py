@@ -33,6 +33,7 @@ async def async_get_config_entry_diagnostics(
             "update_interval": str(coordinator.update_interval),
         },
         "connection": dict(coordinator.client.stats),
+        "inbox": coordinator.inbox.status(),
         "devices": {
             f"device_{i}": async_redact_data(st, TO_REDACT)
             for i, st in enumerate((coordinator.data or {}).values())
