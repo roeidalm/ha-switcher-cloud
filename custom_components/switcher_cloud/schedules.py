@@ -351,9 +351,12 @@ async def _manage(co: SwitcherCloudCoordinator, data: Mapping[str, Any], *,
         for k in ("family", "line_type", "device_pwd", "did_int", "remote_id", "device_type", "owner", "dmac")
     ):
         raise _invalid("stale")
-    if expected and expected.enabled and (current.get("boiler") or family == Family.BATH_HEATER):
-        if expected.end - expected.start > (current.get("auto_shutdown_s") or 86400):
-            raise _invalid()
+    if (
+        expected and expected.enabled
+        and (current.get("boiler") or family == Family.BATH_HEATER)
+        and expected.end - expected.start > (current.get("auto_shutdown_s") or 86400)
+    ):
+        raise _invalid()
     body = _body(client, current, family, OPCODES[family][ACTIONS.index(action)], args)
     if family is Family.PLUG:
         # createS201HeaderWithDataLen emits 02 32 on this path.

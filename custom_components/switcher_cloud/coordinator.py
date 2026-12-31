@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import asyncio
-from functools import partial
 import contextlib
 import logging
 import time
 from collections.abc import Callable
 from datetime import timedelta
+from functools import partial
 from typing import Any, NoReturn
 
 from homeassistant.config_entries import ConfigEntry
@@ -416,12 +416,15 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
         """Write once, then wait for an independent state update."""
         async with self._command_locks.setdefault(key, asyncio.Lock()):
             self._check_setup(key, before, cloud=False)
-            if before["device_type"] == "01A8" and field == "autoclosing":
-                if await self.lan.attempt(
+            if (
+                before["device_type"] == "01A8"
+                and field == "autoclosing"
+                and await self.lan.attempt(
                     key, before, "plug_auto_off", {"seconds": expected},
                     lambda _old, cur, _at: cur.get("autoclosing") == expected,
-                ):
-                    return
+                )
+            ):
+                return
             self._check_setup(key, before)
             await self._send_and_confirm(
                 key, body, lambda row: row.get(field) == expected,

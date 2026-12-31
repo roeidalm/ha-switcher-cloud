@@ -22,8 +22,14 @@ from .api import SwitcherApiError, SwitcherAuthError, SwitcherClient
 from .const import DOMAIN
 from .coordinator import SwitcherCloudCoordinator
 from .devices import (
-    CURTAIN_LINE, LIGHT_LINE, Family, _head, body_plug_auto_shutdown,
-    body_read_params, body_write_params, classify_line,
+    CURTAIN_LINE,
+    LIGHT_LINE,
+    Family,
+    _head,
+    body_plug_auto_shutdown,
+    body_read_params,
+    body_write_params,
+    classify_line,
 )
 from .management import coordinator_for
 
