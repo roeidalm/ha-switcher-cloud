@@ -44,6 +44,15 @@ BINDING = {
     "mode": "prefer_local",
     "token": None,
 }
+PANEL_BINDING = {
+    "host": "10.1.2.3",
+    "device_id": "ab1200",
+    "device_key": "00",
+    "token": TOKEN,
+    "model": "0F05",
+    "dmac": PANEL["dmac"],
+    "mode": "local",
+}
 
 
 @pytest.fixture
@@ -87,6 +96,13 @@ async def start(hass, account):
     menu = await flow.async_init(account.entry_id)
     assert "lan" in menu["menu_options"]
     return await flow.async_configure(menu["flow_id"], {"next_step_id": "lan"})
+
+
+async def set_routes(hass, account, routes):
+    rows = account.runtime_data.data
+    hass.config_entries.async_update_entry(account, options={**account.options, "lan": routes})
+    await hass.async_block_till_done()
+    account.runtime_data.data = rows
 
 
 def fields(step):
@@ -250,4 +266,143 @@ async def test_change_of_physical_device_before_confirmation_aborts(hass, accoun
     account.runtime_data.data = {"12": {**GUEST, "dmac": "02:11:22:33:44:99"}}
     result = await flow.async_configure(fid, {**FOUND, "confirm": True})
     assert result["reason"] == "lan_removed" and "lan" not in account.options
+    discover.assert_not_awaited()
+
+
+@pytest.mark.parametrize("did,mode", [("12", "local"), ("13", "prefer_local")])
+async def test_change_local_mode_with_confirmed_saved_route(hass, account, discover, did, mode):
+    routes = {"12": BINDING, "13": PANEL_BINDING}
+    await set_routes(hass, account, routes)
+    flow = hass.config_entries.options
+    picker = await start(hass, account)
+    fid = picker["flow_id"]
+    labels = picker["data_schema"].schema["device"].container
+    assert labels["12"].startswith("◉") and labels["13"].startswith("●")
+    assert fields(picker)["reuse"]["default"] is False
+    assert FOUND["host"] not in str(fields(picker))
+    step = await flow.async_configure(fid, {"device": did, "mode": mode, "reuse": True})
+    assert step["step_id"] == "lan_reuse"
+    assert set(fields(step)) == {"mode", "confirm"}
+    assert fields(step)["mode"]["default"] == mode
+    assert fields(step)["confirm"]["default"] is False
+    for key in ("host", "device_id"):
+        assert step["description_placeholders"][key] == routes[did][key]
+    assert TOKEN not in str(step) and FOUND["device_key"] not in str(
+        step["description_placeholders"]
+    )
+    missing = await flow.async_configure(fid, {})
+    assert missing["errors"] == {"confirm": "lan_permission"}
+    assert TOKEN not in str(missing) and account.options["lan"] == routes
+    result = await flow.async_configure(fid, {"confirm": True})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert account.options == {
+        "allow_http_reports": False,
+        "lan": {**routes, did: {**routes[did], "mode": mode}},
+    }
+    discover.assert_not_awaited()
+
+
+async def test_saved_route_and_discovery_are_exclusive_but_cloud_removes(hass, account, discover):
+    await set_routes(hass, account, {"12": BINDING})
+    flow = hass.config_entries.options
+    fid = (await start(hass, account))["flow_id"]
+    choice = {"device": "12", "mode": "local", "reuse": True}
+    result = await flow.async_configure(fid, {**choice, "discover": True})
+    assert result["errors"] == {"reuse": "lan_reuse_discovery"}
+    result = await flow.async_configure(fid, {**choice, "device": "13"})
+    assert result["errors"] == {"reuse": "lan_cannot_reuse"}
+    assert account.options["lan"] == {"12": BINDING}
+    await flow.async_configure(fid, {**choice, "mode": "cloud"})
+    assert "lan" not in account.options
+    discover.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"host": "127.0.0.1"},
+        {"device_key": ""},
+        {"model": "0317"},
+        {"dmac": "02:11:22:33:44:99"},
+        {"dmac": ""},
+    ],
+)
+async def test_invalid_or_unmatched_binding_requires_new_details(hass, account, discover, change):
+    if change.get("dmac") == "":
+        account.runtime_data.data["12"] = {**GUEST, "dmac": ""}
+    routes = {"12": {**BINDING, **change}}
+    await set_routes(hass, account, routes)
+    flow = hass.config_entries.options
+    picker = await start(hass, account)
+    assert picker["data_schema"].schema["device"].container["12"].startswith("◆")
+    fid = picker["flow_id"]
+    choice = {"device": "12", "mode": "local"}
+    result = await flow.async_configure(fid, {**choice, "reuse": True})
+    assert result["errors"] == {"reuse": "lan_cannot_reuse"}
+    assert account.options["lan"] == routes
+    manual = await flow.async_configure(fid, choice)
+    assert manual["step_id"] == "lan_manual" and "default" not in fields(manual)["device_key"]
+    discover.assert_not_awaited()
+    flow.async_abort(fid)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {},
+        {"12": {**GUEST, "owner": True}},
+        {"12": {**GUEST, "device_type": "0317"}},
+        {"12": {**GUEST, "dmac": "02:11:22:33:44:99"}},
+        {"12": GUEST, "12_L1": {**GUEST, "dmac": "02:11:22:33:44:99"}},
+    ],
+)
+async def test_reuse_rechecks_account_identity_at_confirmation(hass, account, discover, changed):
+    await set_routes(hass, account, {"12": BINDING})
+    flow = hass.config_entries.options
+    fid = (await start(hass, account))["flow_id"]
+    await flow.async_configure(fid, {"device": "12", "mode": "local", "reuse": True})
+    account.runtime_data.data = changed
+    result = await flow.async_configure(fid, {"confirm": True})
+    assert result["reason"] == "lan_removed" and account.options["lan"] == {"12": BINDING}
+    discover.assert_not_awaited()
+
+
+@pytest.mark.parametrize("operation", ["reuse", "manual", "cloud"])
+async def test_options_race_cannot_replace_or_remove_newer_route(
+    hass, account, discover, operation
+):
+    await set_routes(hass, account, {"12": BINDING})
+    flow = hass.config_entries.options
+    fid = (await start(hass, account))["flow_id"]
+    payload = {"device": "12", "mode": "cloud"}
+    if operation != "cloud":
+        await flow.async_configure(
+            fid, {"device": "12", "mode": "local", "reuse": operation == "reuse"}
+        )
+        payload = {"confirm": True}
+        if operation == "manual":
+            payload.update(FOUND)
+    changed = {"12": {**BINDING, "device_key": "f9"}}
+    await set_routes(hass, account, changed)
+    result = await flow.async_configure(fid, payload)
+    assert result["reason"] == "stale"
+    assert account.options["lan"] == changed
+    discover.assert_not_awaited()
+
+
+@pytest.mark.parametrize("did", ["12", "22"])
+async def test_reuse_rechecks_competing_endpoint_across_accounts(hass, account, discover, did):
+    await set_routes(hass, account, {"12": BINDING})
+    flow = hass.config_entries.options
+    fid = (await start(hass, account))["flow_id"]
+    await flow.async_configure(fid, {"device": "12", "mode": "local", "reuse": True})
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="switcher_10",
+        options={"lan": {did: {**PANEL_BINDING, "device_id": FOUND["device_id"].upper()}}},
+    )
+    other.add_to_hass(hass)
+    result = await flow.async_configure(fid, {"confirm": True})
+    assert result["reason"] == "lan_reuse_conflict"
+    assert account.options["lan"] == {"12": BINDING}
     discover.assert_not_awaited()

@@ -8,17 +8,21 @@ data:
   config_entry_id: YOUR_SWITCHER_ENTRY
   did: "123456"
   check_latest: true
-  read_publication_date: true
+  check_secondary: true
+  read_publication_date: false
 ```
 
 **Treat the catalog as advisory.** The version endpoint uses unauthenticated HTTP. A network intermediary could change the response, including its hash. The lookup sends only the model key, image type and fixed catalog filters. The action returns `catalog_authenticated: false` when a catalog version is available. Do not base installation decisions solely on this check.
 
-Both flags default to false. The action requires an accessible online device. It performs no firmware writes. There is no automatic catalog traffic.
+All three flags default to false. The action requires an accessible online device. It performs no firmware writes. There is no automatic catalog traffic.
 
 - `installed_version` comes from the device list. A missing or unrecognized version produces `null`.
 - `read_publication_date` requests the date of the **installed** firmware. It is independent of the catalog. `publication_date_status` can be `reported`, `not_requested`, `unavailable` for an unrecognized or missing date, or `failed` for a communication failure. Device support varies.
 - `check_latest` refreshes the read-only HA update entity for models below. `catalog_status` can be `checked`, `cached`, `not_requested`, `failed`, or `unsupported`. A successful check shares only the version string within this account for the same model for up to 24 hours. A failed catalog query clears the cached result. Reloading the integration also clears it.
 - `update_available` is `null` and the HA update state is unknown unless both versions are available. In particular, a failed check cannot establish that firmware is current. The action reports the version comparison independently of any update the user has skipped in HA.
+
+- `check_secondary` together with `check_latest` requests the second public image version for V2 ESP, Power Plug and Touch. The Configure comparison option sets both flags. Each slot is cached separately for up to 24 hours. `secondary_version` and `secondary_status` describe the second image. `catalog_consistent` compares the two numeric versions and is null when either is missing. Different versions warrant review. The HA update entity continues to use the primary version as in the app.
+- The public catalog does not authenticate these values. A matching pair provides no guarantee that an image is genuine or suitable for installation.
 
 These public metadata lookups returned HTTP 200 and JSON on 2026-12-31. These are the observed version strings at that time. HA removes leading zeroes from the major component when displaying the catalog version.
 
@@ -44,5 +48,7 @@ The [REA investigation](verification.md) describes the iOS 2.59 artifact and sup
 | Version comparison | `AdditionalSettingsViewController` at `0x1002c7e18`–`0x1002c8580` selects the first image's version for dual-image products. `compareVersion:to:` at `0x1002c8864` compares numeric components. |
 | Other products | The V4 branch at `0x1002c831c`–`0x1002c8388` reads direction. The NoDirection and BathHeater settings controllers repeat the same four comparisons. Panel and Breeze settings display the installed version. |
 | Local transfer | `updateFirmwareTap` at `0x1002c5c1c` checks `isLocal` and displays `DeviceNotLocal` on failure. `startTransmitFirmware` at `0x1002c6444` opens a phone-side TFTP server and dispatches only the four products above. |
+
+The additional static REA extract `ev_3e5ce6500d1c8ce365a020a05b55516327b68140a74880210436088c9a9c6f4d` identifies the type 2 branch at `0x1003b7af4` for S202, S203 and S204. S201 uses type 0. Only synthetic responses were used for the secondary checks.
 
 The fixtures in `tests/test_firmware.py` cover all identified product codes, sharing, panel lines, HA entity lifecycle, catalog selection, invalid responses, cache expiry, access loss, and version changes during a request.

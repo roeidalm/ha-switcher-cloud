@@ -74,6 +74,9 @@ respond_to_invitation:
           options:
             - accept
             - decline
+    reviewed_related:
+      selector:
+        object:
     allow_saved:
       default: false
       selector:
@@ -300,6 +303,10 @@ firmware_info:
       selector:
         text:
     check_latest:
+      default: false
+      selector:
+        boolean:
+    check_secondary:
       default: false
       selector:
         boolean:

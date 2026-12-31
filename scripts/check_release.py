@@ -24,7 +24,7 @@ files = subprocess.check_output(
 for filename in files:
     path = root / filename
     assert path.is_relative_to(folder) and path.is_file() and not path.is_symlink(), filename
-    assert path.name == "LICENSE" or path.suffix in {".json", ".yaml", ".py", ".png"}, filename
+    assert path.name in {"LICENSE", "panel.js"} or path.suffix in {".json", ".yaml", ".py", ".png"}, filename
     if path.suffix == ".json":
         json.loads(path.read_text())
 print(f"{manifest['name']} {version} · {len(files)} integration files")

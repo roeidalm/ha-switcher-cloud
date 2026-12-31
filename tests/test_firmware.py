@@ -5,7 +5,7 @@ from __future__ import annotations
 import struct
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -22,6 +22,7 @@ from custom_components.switcher_cloud.coordinator import SwitcherCloudCoordinato
 from custom_components.switcher_cloud.devices import PANEL_LINES, PRODUCTS
 
 BASE = {"config_entry_id": "test", "did": "12"}
+BOTH = {**BASE, "check_latest": True, "check_secondary": True}
 
 
 def _row(code="01A7"):
@@ -95,9 +96,13 @@ async def test_all_models_and_shared_lines(coordinator, catalog, code):
     assert result["update_available"] is None
     assert result["cloud_install_supported"] is False
     assert result["publication_date_status"] == "not_requested"
+    assert result["secondary_version"] is result["catalog_consistent"] is None
+    assert result["secondary_status"] == (
+        "not_requested" if code in ("01A7", "01A8", "030B") else "unsupported"
+    )
     if code not in fw.CATALOG:
-        result = await fw._inspect(coordinator, fw.SCHEMA({**BASE, "check_latest": True}))
-        assert result["catalog_status"] == "unsupported"
+        result = await fw._inspect(coordinator, fw.SCHEMA(BOTH))
+        assert result["catalog_status"] == result["secondary_status"] == "unsupported"
     assert "private" not in repr(result)
     assert not coordinator.client.mock_calls
     catalog.assert_not_called()
@@ -143,6 +148,89 @@ async def test_update_platform(coordinator, catalog, code, firm_key, firm_type):
     assert entity.state is None and entity.latest_version is None
     coordinator.data.clear()
     assert not entity.available
+
+
+@pytest.mark.parametrize(
+    ("code", "key"), [("01A7", "S202_2.5"), ("01A8", "S203_2.5"), ("030B", "S204_2.5")]
+)
+async def test_secondary_opt_in_and_independent_cache(coordinator, catalog, code, key):
+    coordinator.data["12"] = _row(code)
+    assert fw.SCHEMA(BASE)["check_secondary"] is False
+    result = await fw._inspect(coordinator, fw.SCHEMA({**BASE, "check_secondary": True}))
+    assert result["catalog_status"] == result["secondary_status"] == "not_requested"
+    catalog.assert_not_called()
+    catalog.side_effect = [
+        {"version": "01.20", "hashValue": "discard"},
+        {"version": "1.020", "hashValue": "discard", "authCode": "discard"},
+        {"version": "1.16", "hashValue": "discard"},
+    ]
+    result = await fw._inspect(coordinator, fw.SCHEMA(BOTH))
+    assert catalog.await_args_list == [call(coordinator, key, 1), call(coordinator, key, 2)]
+    assert result["catalog_status"] == result["secondary_status"] == "checked"
+    assert result["latest_version"] == "1.20" and result["secondary_version"] == "1.020"
+    assert result["catalog_consistent"] is True and result["update_available"] is True
+    assert "discard" not in repr(result) + repr(coordinator.firmware_catalog)
+    coordinator.async_update_listeners.assert_called_once()
+    cached = await fw._inspect(coordinator, fw.SCHEMA(BASE))
+    assert cached["catalog_status"] == cached["secondary_status"] == "cached"
+    assert cached["catalog_consistent"] is True and catalog.await_count == 2
+    primary = await fw._inspect(coordinator, fw.SCHEMA({**BASE, "check_latest": True}))
+    assert catalog.await_count == 3
+    catalog.assert_awaited_with(coordinator, key, 1)
+    assert primary["catalog_status"] == "checked" and primary["secondary_status"] == "cached"
+    assert primary["catalog_consistent"] is False and primary["update_available"] is False
+    coordinator.firmware_catalog[f"{code}:2"] = ("1.020", time.monotonic() - fw.CATALOG_TTL)
+    expired = await fw._inspect(coordinator, fw.SCHEMA(BASE))
+    assert expired["catalog_status"] == "cached" and expired["secondary_status"] == "not_requested"
+    assert expired["secondary_version"] is expired["catalog_consistent"] is None
+    assert not coordinator.client.mock_calls and catalog.await_count == 3
+
+
+async def test_single_image_never_requests_secondary(coordinator, catalog):
+    coordinator.data["12"] = _row("01A1")
+    result = await fw._inspect(coordinator, fw.SCHEMA(BOTH))
+    catalog.assert_awaited_once_with(coordinator, "S201_2.5", 0)
+    assert result["secondary_status"] == "unsupported"
+    assert result["secondary_version"] is result["catalog_consistent"] is None
+
+
+@pytest.mark.parametrize("failed", [0, 1])
+@pytest.mark.parametrize("error", [OSError(), {"version": "1.2"}, {"hashValue": "private"}])
+async def test_catalog_errors_are_independent(coordinator, catalog, failed, error):
+    await fw._inspect(coordinator, fw.SCHEMA(BOTH))
+    records = [{"version": "1.11", "hashValue": "discard"}] * 2
+    records[failed] = error
+    catalog.side_effect = records
+    result = await fw._inspect(coordinator, fw.SCHEMA(BOTH))
+    assert result["catalog_status"] == ("failed" if failed == 0 else "checked")
+    assert result["secondary_status"] == ("failed" if failed == 1 else "checked")
+    assert result["catalog_consistent"] is None and result["catalog_authenticated"] is False
+    assert result["update_available"] is (None if failed == 0 else False)
+    assert result["latest_version"] == (None if failed == 0 else "1.11")
+    assert result["secondary_version"] == (None if failed == 1 else "1.11")
+    assert len(coordinator.firmware_catalog) == 1
+    assert "1.20" not in repr(coordinator.firmware_catalog)
+
+
+@pytest.mark.parametrize("change", ["uid", "client", "firmware", "dmac", "owner"])
+@pytest.mark.parametrize("slot", [1, 2])
+async def test_identity_change_invalidates_whole_request(coordinator, catalog, change, slot):
+    async def changed(co, _key, requested):
+        if requested == slot:
+            if change == "uid":
+                co.client.uid += 1
+            elif change == "client":
+                co.client = Mock(uid=co.client.uid)
+            else:
+                co.data["12"][change] = "changed"
+        return {"version": "2.42", "hashValue": "test"}
+
+    catalog.side_effect = changed
+    with pytest.raises(ServiceValidationError):
+        await fw._inspect(coordinator, fw.SCHEMA(BOTH))
+    assert catalog.await_count == slot
+    assert not coordinator.firmware_catalog
+    coordinator.async_update_listeners.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -245,6 +333,8 @@ async def test_stale_selection_and_auth(coordinator, catalog):
         {"did": 2**32},
         {"url": "example"},
         {"check_latest": "false"},
+        {"check_secondary": "true"},
+        {"check_secondary": 1},
         {"install": True},
     ],
 )
@@ -278,12 +368,13 @@ async def test_real_ha_entry_and_action(hass, enable_custom_integrations, catalo
         result = await hass.services.async_call(
             DOMAIN,
             "firmware_info",
-            {**BASE, "config_entry_id": entry.entry_id, "check_latest": True},
+            {**BOTH, "config_entry_id": entry.entry_id},
             blocking=True,
             return_response=True,
         )
         await hass.async_block_till_done()
         assert result["update_available"]
+        assert result["catalog_consistent"] is True and result["secondary_status"] == "checked"
         assert hass.states.get(state.entity_id).state == "on"
         assert "sensitive" not in repr(hass.states.get(state.entity_id).attributes)
     finally:
@@ -297,7 +388,7 @@ async def test_public_catalog_only_allows_known_pairs(coordinator, monkeypatch):
         return_value={"version": "03.21", "hashValue": "test", "authCode": "private"}
     )
     monkeypatch.setattr(webapi, "_request", request)
-    for key, slot in [("S202_2.5", 2), ("unknown", 1), ("S202_2.5", True)]:
+    for key, slot in [("S201_2.5", 2), ("S202_2.5", 3), ("unknown", 1), ("S202_2.5", True)]:
         with pytest.raises(SwitcherApiError):
             await webapi.get_catalog(coordinator, key, slot)
     request.assert_not_awaited()

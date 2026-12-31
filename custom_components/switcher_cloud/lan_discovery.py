@@ -10,7 +10,7 @@ from aioswitcher.device import SwitcherBase
 from homeassistant.core import HomeAssistant, callback
 
 from .devices import model_code
-from .lan_config import MODELS, valid_host
+from .lan_config import MODELS, SL04, valid_host
 
 _LISTEN_SECONDS = 6
 
@@ -33,7 +33,7 @@ async def discover(hass: HomeAssistant, st: dict) -> dict[str, str] | None:
     """Suggest one unambiguous LAN endpoint without querying or logging into a device."""
     mac = _mac(st.get("dmac"))
     model = MODELS.get(model_code(st.get("device_type")) or "")
-    if not mac or not model or hass.is_stopping:
+    if not mac or not model or model is SL04 or hass.is_stopping:
         return None
 
     match: dict[str, str] | None = None

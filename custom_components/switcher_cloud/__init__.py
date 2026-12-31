@@ -21,6 +21,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     from .history import async_register_history_services
     from .management import register_invitations
     from .notifications import register_notifications
+    from .panel import setup_panel
     from .schedules import register_schedules
     from .settings import register_settings
 
@@ -31,6 +32,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     register_firmware(hass)
     register_settings(hass)
     async_register_history_services(hass)
+    await setup_panel(hass)
     return True
 
 
@@ -59,6 +61,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntry
 
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    from .panel import add_panel, remove_panel
+
+    await add_panel(hass, entry.entry_id)
+    entry.async_on_unload(lambda: remove_panel(hass, entry.entry_id))
     coordinator.start_realtime()
     return True
 

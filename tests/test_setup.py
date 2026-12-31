@@ -362,3 +362,97 @@ def test_online_flag_as_string():
     row = {"DID": 123, "DeviceType": "03FE", "OnlineStatus": "1"}
     assert SwitcherClient.device_state(row)["online"] is True
     assert SwitcherClient.device_state({**row, "OnlineStatus": "0"})["online"] is False
+
+
+def _related_page(*, resolved: bool = False):
+    """Two distinct invitations that point to the same nonzero reference."""
+    other = MESSAGE.pack(
+        22, 108, 0, 0, 10, b"Home", 2, 0, 0, 1000, 0, 4 if resolved else 0, b"", 0, len(TEXT)
+    ) + TEXT
+    return INBOX_HEADER.pack(2, 0) + PAGE[INBOX_HEADER.size:] + other
+
+
+@pytest.mark.parametrize("resolved", [False, True])
+async def test_confirm_related_shares_individually(hass, empty_account, resolved):
+    opts = hass.config_entries.options
+    with (
+        patch("custom_components.switcher_cloud.inbox.fetch_page",
+              return_value=_related_page(resolved=resolved)),
+        patch("custom_components.switcher_cloud.inbox.send_decision") as respond,
+    ):
+        for consent in (False, True):
+            fid = (await opts.async_init(empty_account.entry_id))["flow_id"]
+            await opts.async_configure(fid, {"next_step_id": "inbox"})
+            warning = await opts.async_configure(fid, {"invitation": "21", "decision": "accept"})
+            assert warning["step_id"] == "confirm_related"
+            assert warning["description_placeholders"]["recent" if resolved else "pending"] == "#22"
+            respond.assert_not_called()
+            result = await opts.async_configure(
+                fid, {"confirm_action": "related_accept", "reviewed": consent}
+            )
+            if not consent:
+                assert result["reason"] == "related_unconfirmed"
+                respond.assert_not_called()
+        respond.assert_called_once_with(empty_account.runtime_data.client, OFFER, accept=True)
+
+
+async def test_new_related_decision_requires_new_review(hass, empty_account):
+    opts = hass.config_entries.options
+    with (
+        patch("custom_components.switcher_cloud.inbox.fetch_page",
+              side_effect=[PAGE, _related_page(resolved=True)]),
+        patch("custom_components.switcher_cloud.inbox.send_decision") as respond,
+    ):
+        fid = (await opts.async_init(empty_account.entry_id))["flow_id"]
+        await opts.async_configure(fid, {"next_step_id": "inbox"})
+        await opts.async_configure(fid, {"invitation": "21", "decision": "decline"})
+        result = await opts.async_configure(fid, {"confirm_action": "decline"})
+        assert result["reason"] == "related_changed"
+        respond.assert_not_called()
+
+
+async def test_related_service_requires_exact_ids(hass, empty_account):
+    params = {"config_entry_id": empty_account.entry_id}
+    with (
+        patch("custom_components.switcher_cloud.inbox.fetch_page",
+              return_value=_related_page(resolved=True)),
+        patch("custom_components.switcher_cloud.inbox.send_decision") as respond,
+    ):
+        result = await hass.services.async_call(
+            DOMAIN, "list_invitations", params, blocking=True, return_response=True
+        )
+        assert result["invitations"][0]["recent"] == ["22"]
+        data = {**params, "message_id": "21", "decision": "accept"}
+        for ids in ([], ["23"]):
+            with pytest.raises(ServiceValidationError):
+                await hass.services.async_call(
+                    DOMAIN, "respond_to_invitation", {**data, "reviewed_related": ids}, blocking=True
+                )
+        respond.assert_not_called()
+        await hass.services.async_call(
+            DOMAIN, "respond_to_invitation", {**data, "reviewed_related": ["22"]}, blocking=True
+        )
+        respond.assert_called_once_with(empty_account.runtime_data.client, OFFER, accept=True)
+
+
+async def test_compare_catalog_in_options(hass, empty_account):
+    empty_account.runtime_data.data = {
+        "42": {"did_int": 42, "device_type": "030B", "device_pwd": "fake", "family": "plug",
+               "online": True, "owner": False, "firmware": "011a"}
+    }
+    opts = hass.config_entries.options
+    fid = (await opts.async_init(empty_account.entry_id))["flow_id"]
+    await opts.async_configure(fid, {"next_step_id": "browse"})
+    await opts.async_configure(fid, {"device": "42", "report": "firmware_info"})
+    with (
+        patch("custom_components.switcher_cloud.webapi.get_catalog", side_effect=[
+            {"version": "1.31", "hashValue": "mock"}, {"version": "1.32", "hashValue": "mock"}
+        ]) as catalogs,
+        patch.object(empty_account.runtime_data.client, "read_params") as read,
+    ):
+        shown = await opts.async_configure(fid, {"check_secondary": True})
+        assert shown["step_id"] == "version"
+        assert shown["description_placeholders"]["consistent"] == "✗"
+        assert shown["description_placeholders"]["secondary"] == "1.32"
+        assert catalogs.await_count == 2
+        read.assert_not_called()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import socket
 import struct
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -153,6 +154,11 @@ class InboxRow:
         # State 2 can indicate receipt or reading without a sharing decision.
         return self.is_share and not self.resolved
 
+    @property
+    def expires_at(self) -> int | None:
+        """Only interpret plausible absolute Unix timestamps as server deadlines."""
+        return self.expiry if self.expiry >= 1_000_000_000 else None
+
 
 def parse_rows(body: bytes) -> tuple[list[InboxRow], int]:
     """Decode the whole page before filtering. Reject incomplete or ambiguous records."""
@@ -176,6 +182,9 @@ def parse_rows(body: bytes) -> tuple[list[InboxRow], int]:
         seen.add(mid)
         offer = Invitation(mid, _text(title), _text(body[start:offset]), created, ref)
         rows.append(InboxRow(offer, kind, state, result, effective, expiry))
+    if offset != len(body):
+        # A count of zero followed by unparsed rows is not an empty inbox.
+        raise SwitcherApiError("Unexpected trailing inbox data")
     return rows, remaining
 
 
@@ -202,7 +211,6 @@ def fetch_page(client: SwitcherClient, limit: int = 10) -> bytes:
 def invitations(client: SwitcherClient) -> tuple[list[Invitation], int]:
     """List offers without sending a message update. Keep the first page on expansion."""
     rows, remaining = parse_rows(fetch_page(client))
-    by_id = {row.offer.message_id: row for row in rows}
     if remaining:
         # The server may omit already delivered messages in a second response.
         try:
@@ -210,14 +218,28 @@ def invitations(client: SwitcherClient) -> tuple[list[Invitation], int]:
         except Rejected:
             pass
         else:
-            by_id.update((row.offer.message_id, row) for row in more)
-    return [row.offer for row in by_id.values() if row.actionable], remaining
+            rows.extend(more)
+    # An expanded reply cannot revive a resolved, expired or replaced message.
+    now = time.time()
+    offers: dict[int, Invitation] = {}
+    blocked: set[int] = set()
+    for row in rows:
+        mid = row.offer.message_id
+        if (
+            not row.actionable
+            or (row.expires_at is not None and row.expires_at <= now)
+            or (mid in offers and offers[mid] != row.offer)
+        ):
+            blocked.add(mid)
+        offers[mid] = row.offer
+    return [offer for mid, offer in offers.items() if mid not in blocked], remaining
 
 
 def respond(client: SwitcherClient, selected: Invitation, *, accept: bool) -> None:
     """Verify against the current account inbox immediately before responding."""
+    uid = _uid(client)
     current, _ = invitations(client)
-    if selected not in current:
+    if uid != _uid(client) or selected not in current:
         raise StaleSelection
     send_decision(client, selected, accept=accept)
 

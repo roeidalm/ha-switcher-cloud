@@ -28,7 +28,7 @@ from .account import (
 from .account_ui import AccountSteps, local_time
 from .api import SwitcherApiError, SwitcherAuthError
 from .const import CONF_HTTP_REPORTS, CONF_TARIFF
-from .inbox import SavedOnly
+from .inbox import RelatedDecision, SavedOnly
 from .lan_ui import LanSteps
 from .reports_ui import ReportSteps, _number
 
@@ -47,6 +47,8 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
     _offers: dict[str, Invitation]
     _saved: set[str]
     _labels: dict[str, str]
+    _recent: dict[str, list[str]]
+    _related: dict[str, list[str]]
     _require_new_choice = False
     _members: dict[str, Member]
     _selection: str
@@ -124,6 +126,8 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
             return self.async_abort(reason="partial" if view.remaining else "empty")
         self._offers = {str(item.message_id): item for item in view.offers}
         self._saved = view.saved
+        self._recent = view.recent
+        self._related = view.related
         self._require_new_choice = False
         self._labels = {
             key: f"{item.label} · {local_time(view.expires.get(key))}"
@@ -227,11 +231,18 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
     async def async_step_confirm_saved(self, user_input=None) -> ConfigFlowResult:
         return await self.async_step_confirm(user_input)
 
+    async def async_step_confirm_related(self, user_input=None) -> ConfigFlowResult:
+        return await self.async_step_confirm(user_input)
+
     async def async_step_confirm(self, user_input=None) -> ConfigFlowResult:
         """Only display server text in a selector label, never as Markdown."""
         op = self._operation
         saved = op in ("accept", "decline") and self._selection in self._saved
         choice = f"saved_{op}" if self._require_new_choice else op
+        recent = self._recent.get(self._selection, []) if op in ("accept", "decline") else []
+        peers = self._related.get(self._selection, []) if op in ("accept", "decline") else []
+        if recent or peers:
+            choice = f"related_{choice}"
         if user_input is None:
             if op in ("accept", "decline"):
                 label = self._labels[self._selection]
@@ -240,6 +251,21 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
             else:
                 guest = self._members[self._selection]
                 label = f"{self._device_name} → {guest.account} (#{guest.uid})"
+            if recent or peers:
+                def ids(keys: list[str]) -> str:
+                    return ", ".join(f"#{key}" for key in keys) or "—"
+
+                return self.async_show_form(
+                    step_id="confirm_related",
+                    description_placeholders={
+                        "id": self._selection, "pending": ids(peers),
+                        "recent": ids(recent), "saved": ids([self._selection] if saved else []),
+                    },
+                    data_schema=vol.Schema({
+                        vol.Required("confirm_action"): vol.In({choice: f"{op.upper()} · {label}"}),
+                        vol.Required("reviewed", default=False): bool,
+                    }),
+                )
             return self.async_show_form(
                 step_id="confirm_saved" if saved else "confirm",
                 data_schema=vol.Schema(
@@ -250,6 +276,8 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
             )
         if user_input.get("confirm_action") != choice:
             return self.async_abort(reason="stale")
+        if (recent or peers) and user_input.get("reviewed") is not True:
+            return self.async_abort(reason="related_unconfirmed")
         try:
             if op in ("accept", "decline"):
                 if self.config_entry.state is not ConfigEntryState.LOADED:
@@ -257,6 +285,7 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
                 await self.config_entry.runtime_data.inbox.async_respond(
                     self._selection, selected=self._offers[self._selection],
                     accept=op == "accept", allow_saved=saved,
+                    reviewed_related=frozenset(recent),
                 )
             elif op == "invite":
                 await self._job(share, self._device_id, self._recipient)
@@ -264,6 +293,8 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
                 await self._job(revoke, self._device_id, self._members[self._selection])
             else:
                 return self.async_abort(reason="stale")
+        except RelatedDecision:
+            return self.async_abort(reason="related_changed")
         except SavedOnly:
             # The first consent was for a live offer. Require a different form
             # value so a duplicate submit cannot act on a saved copy.

@@ -12,6 +12,10 @@ Under **Configure → My devices and permissions**, check the latest account sna
 
 For optional direct control, open **Configure → Local connection and cloud fallback**. Review the [LAN control matrix and pairing steps](lan.md). The default remains cloud only.
 
+## Read-only overview
+
+Open **Switcher** in the HA sidebar as an administrator. The panel uses existing HA state and Recorder data. Choose a device or circuit and select today, seven days or 30 days. Select a column for its daily estimate and coverage. Hatched columns indicate missing data. Set an optional tariff under **Tariff and report privacy** to estimate cost. The browser calls only two admin-only HA WebSocket commands. Neither triggers a device request or an inbox fetch. [Desktop example](screenshots/overview-he.png) and [mobile example](screenshots/overview-mobile-he.png) use synthetic data.
+
 ## Watch for a new invitation
 
 Open **Configure → Invitation watch and saved copies** to review the local status, view saved offers or explicitly start or stop a watch. The latest read summary, also returned as `last_read` by a live `list_invitations` call, counts messages before filtering and distinguishes expired, resolved and actionable shares. It resets on reload. A cache-only call returns `last_read: null`. Each invitation's `use_until` is a Unix timestamp limiting local use. A message already delivered to another client can be absent from the unread inbox.
@@ -23,6 +27,8 @@ Use the administrator action `switcher_cloud.watch_invitations` with your config
 The first inbox body, first nonempty body and first body with an actionable invitation may include other messages. While armed, the integration saves these bodies before filtering and keeps an in-progress copy during decoding. Private HA storage provides file permissions without additional encryption. Protect backups. Entries expire after seven days and are pruned while the integration is running or at the next load. Removing the config entry deletes its active store.
 
 Even without a watch, opening the inbox saves up to 100 pending invitations per account for up to seven days. Under **Configure → Invitations**, saved copies are identified by message ID. They require a separate confirmation. A saved copy may be expired or withdrawn. The server decides whether it can still be answered. The admin response action requires explicit `allow_saved: true` for a saved-only invitation. Do not automate acceptance. Watching and listing send no decisions or device commands.
+
+Related invitations keep their own IDs. A common nonzero reference is a reason to review access, not proof that two invitations are identical. The inbox lists pending sibling IDs in `related` and recent decisions or delivery attempts in `recent`. Review them before responding. To respond using the admin action, provide the exact reviewed list of recent message IDs as strings in `reviewed_related`. An empty list is the default. A change in the recent set blocks sending. This check is independent of saved-copy consent.
 
 ## Before connecting
 

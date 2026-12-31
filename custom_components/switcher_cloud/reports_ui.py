@@ -72,6 +72,9 @@ def _summary(service: str, result: dict) -> tuple[str, dict[str, str]]:
             "installed": result["installed_version"] or "—",
             "latest": result["latest_version"] or "—",
             "status": result["catalog_status"],
+            "secondary": result.get("secondary_version") or "—",
+            "secondary_status": result.get("secondary_status", "unsupported"),
+            "consistent": {True: "✓", False: "✗", None: "—"}[result.get("catalog_consistent")],
         }
     period = f"{result['start_date']} – {result['end_date']}"
     if service == "get_history":
@@ -151,6 +154,8 @@ class ReportSteps:
             data = {"config_entry_id": entry.entry_id, "did": str(did), **user_input}
             if not firmware:
                 data.update(source=self._source, line_no=line)
+            elif data.get("check_secondary"):
+                data["check_latest"] = True
             try:
                 result = await self.hass.services.async_call(
                     DOMAIN, self._service, data, blocking=True, return_response=True
@@ -176,7 +181,10 @@ class ReportSteps:
                 last_step=True,
             )
         if firmware:
-            fields = {vol.Required("check_latest", default=False): bool}
+            fields = {
+                vol.Required("check_latest", default=False): bool,
+                vol.Optional("check_secondary", default=False): bool,
+            }
         else:
             fields = {
                 vol.Optional("start_date"): DateSelector(),

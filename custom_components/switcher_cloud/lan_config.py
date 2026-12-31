@@ -4,14 +4,31 @@ from __future__ import annotations
 
 import base64
 import re
+from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
 
-from aioswitcher.device import DeviceType
+from aioswitcher.device import DeviceCategory, DeviceType
 
 PRIVATE_NETWORKS = tuple(
     IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
-MODELS = {model.hex_rep.upper(): model for model in DeviceType}
+
+
+@dataclass(frozen=True, slots=True)
+class _SL04Model:
+    """The 0F09 metadata from aioswitcher 6.9 for hosts still using 6.8."""
+
+    value: str = "Switcher Light SL04"
+    hex_rep: str = "0f09"
+    protocol_type: int = 2
+    category: DeviceCategory = DeviceCategory.LIGHT
+    token_needed: bool = True
+
+
+LanModel = DeviceType | _SL04Model
+SL04 = _SL04Model()
+MODELS: dict[str, LanModel] = {model.hex_rep.upper(): model for model in DeviceType}
+MODELS.setdefault(SL04.hex_rep.upper(), SL04)
 
 
 def valid_host(host: object) -> bool:
@@ -36,7 +53,7 @@ def _token_format(token: object) -> bool:
     return len(data) % 16 == 0 and base64.b64encode(data).decode("ascii") == token
 
 
-def endpoint_errors(config: dict, model: DeviceType) -> dict[str, str]:
+def endpoint_errors(config: dict, model: LanModel) -> dict[str, str]:
     """Return field-specific errors without embedding submitted values."""
     errors = {}
     if not valid_host(config.get("host")):

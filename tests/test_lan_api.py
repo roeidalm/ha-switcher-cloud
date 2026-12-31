@@ -36,6 +36,7 @@ from custom_components.switcher_cloud.devices import (
     is_timed,
     is_water_heater,
 )
+from custom_components.switcher_cloud.lan_config import SL04
 
 MODELS = {t.hex_rep.upper(): t for t in DeviceType}
 ACK = SwitcherBaseResponse(b"ack")
@@ -64,11 +65,11 @@ def api():
 
 @pytest.mark.parametrize("code", PRODUCTS)
 def test_models_must_exist_in_both_libraries(code):
-    # SL04 first appears in aioswitcher 6.9. 0321 is cloud-only in both versions.
+    # 6.8 has a separate 0F09 adapter. 0321 is cloud-only in both versions.
     for line in range(1, len(PANEL_LINES[code]) + 1) if code in PANEL_LINES else (0,):
         st = row(code, line)
-        model = MODELS.get(code)
-        if code not in ("0321", "0F09"):
+        model = MODELS.get(code, SL04 if code == "0F09" else None)
+        if code != "0321":
             assert model is not None
         assert lan_api.model_for(st) is model
         assert lan_api.model_for(dict(st, device_type=code.lower())) is model

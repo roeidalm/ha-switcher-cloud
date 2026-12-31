@@ -246,6 +246,9 @@
     },
     "lan_uncertain": {
       "message": "The local command could not be confirmed. It was not resent. Check the device state before trying again."
+    },
+    "related_changed": {
+      "message": "A related invitation changed since your last review. No reply was sent. Review the inbox again."
     }
   },
   "services": {
@@ -311,6 +314,10 @@
         "allow_saved": {
           "name": "Allow a reply using a saved invitation",
           "description": "Enable only after reviewing the saved invitation. The reply can use its saved ID even if it disappeared after reading. The invitation may have expired."
+        },
+        "reviewed_related": {
+          "name": "Related message IDs reviewed",
+          "description": "Only for related decisions. Supply the exact list of recent IDs after reviewing them in list_invitations."
         }
       }
     },
@@ -465,6 +472,10 @@
         "read_publication_date": {
           "name": "Read publication date from device",
           "description": "Request the publication date of the installed firmware. Some devices do not report a date."
+        },
+        "check_secondary": {
+          "name": "Check the second firmware image",
+          "description": "Also enable the primary check to compare both public catalog entries. No images are downloaded."
         }
       }
     },
@@ -796,7 +807,8 @@
           "end_date": "Through",
           "page": "Page (20 records)",
           "tariff_ils_per_kwh": "Tariff (₪ per kWh)",
-          "check_latest": "Check the public firmware catalog"
+          "check_latest": "Check the public firmware catalog",
+          "check_secondary": "Compare both catalog images where supported"
         }
       },
       "events": {
@@ -813,7 +825,7 @@
       },
       "version": {
         "title": "Firmware",
-        "description": "Installed version · {installed}\n\nPublic catalog · {latest}\n\nCatalog status · {status}\n\nA dash means the version is unknown. Installing over the cloud is unavailable."
+        "description": "Installed version · {installed}\n\nPrimary · {latest} ({status})\n\nSecondary · {secondary} ({secondary_status})\n\nMatching versions · {consistent}\n\nA dash means the result is unknown. Different versions require review. This advisory check never installs firmware."
       },
       "inventory": {
         "title": "My devices and permissions",
@@ -828,11 +840,12 @@
       },
       "lan": {
         "title": "Choose how to reach a device",
-        "description": "● Local connection configured · ○ Cloud only. All shared circuits of the selected device use the same connection.\n\nPrefer local uses local readings and commands first. Cloud fallback is allowed only before sending a local command. Local only applies to basic controls. Account features and other cloud actions still use Switcher. Shared devices require current cloud access.\n\nChoose Cloud only to remove saved local credentials, even for a device no longer shared. Optional discovery listens for up to six seconds. If broadcasts cannot cross your VPN, enter the details manually.",
+        "description": "● Local only · ◉ Prefer local · ○ Cloud only · ◆ Saved details unavailable for reuse\n\nThe connection applies to all accessible circuits of this device. To change modes without entering credentials again, select a device marked ● or ◉ and choose to reuse its connection. Cloud only removes the saved connection, even after sharing ends.\n\nPrefer local uses local readings and commands first. Cloud fallback is possible only before sending a local command. Local only applies to basic controls. Account features and other cloud actions still use Switcher. Shared devices require current cloud access.\n\nTo pair again, enter the details manually or listen for local broadcasts for up to six seconds. Broadcasts may not cross a VPN.",
         "data": {
           "device": "Switcher device",
           "mode": "Connection mode",
-          "discover": "Listen for local broadcasts during setup"
+          "discover": "Listen for local broadcasts during setup",
+          "reuse": "Reuse the saved connection to change modes"
         }
       },
       "lan_manual": {
@@ -854,6 +867,22 @@
           "token": "Switcher token",
           "confirm": "I verified this device and have permission for local polling and control"
         }
+      },
+      "lan_reuse": {
+        "title": "Confirm the saved connection",
+        "description": "{model} · Cloud device #{device}\n\nPrivate address **{host}** · Local device ID **{device_id}**\n\nCheck that the address and ID still belong to this device. Saving changes the connection mode and keeps the saved credentials for periodic local status requests and control.",
+        "data": {
+          "mode": "Connection mode",
+          "confirm": "I verified this connection and have permission for local polling and control"
+        }
+      },
+      "confirm_related": {
+        "title": "Check related invitations",
+        "description": "Selected message #{id}. Other pending IDs with this reference · {pending}\n\nRecent decisions or unconfirmed attempts · {recent}\n\nSaved-only selection · {saved}\n\nA matching reference may indicate a repeat invitation. Check existing access first. A saved copy may have expired or been withdrawn. Only the selected message will receive a reply.",
+        "data": {
+          "confirm_action": "I confirm this action",
+          "reviewed": "I checked the related messages and want to reply to this ID"
+        }
       }
     },
     "error": {
@@ -864,7 +893,9 @@
       "lan_token": "Check the format of the token issued by Switcher.",
       "lan_permission": "Verify the device and confirm permission before enabling local control.",
       "lan_not_found": "No unique local match was found. Enter the details manually or cancel.",
-      "lan_conflict": "Another device already uses this address or local ID. Check the saved connections."
+      "lan_conflict": "Another device already uses this address or local ID. Check the saved connections.",
+      "lan_reuse_discovery": "Choose either the saved connection or local discovery.",
+      "lan_cannot_reuse": "No valid saved connection matches this device. Enter the details again or use local discovery."
     },
     "abort": {
       "unavailable": "The account is unavailable. Check the connection and sign-in.",
@@ -885,7 +916,10 @@
       "http_reports_disabled": "Unencrypted report requests are disabled. Select Home Assistant as the source where available, or review Tariff and report privacy under Configure.",
       "empty_saved": "No unexpired copies are saved. No messages were fetched.",
       "lan_empty": "No supported devices or saved local connections are available for this account.",
-      "lan_removed": "This device is unavailable or its identity changed. Check account access or choose Cloud only to remove a saved connection."
+      "lan_removed": "This device is unavailable or its identity changed. Check account access or choose Cloud only to remove a saved connection.",
+      "lan_reuse_conflict": "Another device uses this address or local ID. Check the saved connections and try again.",
+      "related_changed": "A related invitation changed since your last review. No reply was sent. Review the inbox again.",
+      "related_unconfirmed": "Review was not confirmed. No reply was sent."
     }
   },
   "selector": {

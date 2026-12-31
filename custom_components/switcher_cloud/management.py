@@ -13,6 +13,7 @@ from .account import StaleSelection
 from .api import SwitcherApiError, SwitcherAuthError
 from .const import DOMAIN
 from .coordinator import SwitcherCloudCoordinator
+from .inbox import RelatedDecision
 
 
 def coordinator_for(hass: HomeAssistant, entry_id: str) -> SwitcherCloudCoordinator:
@@ -44,6 +45,8 @@ def register_invitations(hass: HomeAssistant) -> None:
                             "created": item.created,
                             "saved_only": str(item.message_id) in view.saved,
                             "use_until": view.expires.get(str(item.message_id)),
+                            "related": view.related.get(str(item.message_id), []),
+                            "recent": view.recent.get(str(item.message_id), []),
                         }
                         for item in view.offers
                     ],
@@ -54,7 +57,12 @@ def register_invitations(hass: HomeAssistant) -> None:
                 call.data["message_id"],
                 accept=call.data["decision"] == "accept",
                 allow_saved=call.data["allow_saved"],
+                reviewed_related=frozenset(call.data["reviewed_related"]),
             )
+        except RelatedDecision as exc:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="related_changed"
+            ) from exc
         except StaleSelection as exc:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="stale"
@@ -98,6 +106,9 @@ def register_invitations(hass: HomeAssistant) -> None:
                 **entry,
                 vol.Required("message_id"): vol.All(cv.string, vol.Match(r"^[1-9][0-9]{0,9}$")),
                 vol.Optional("allow_saved", default=False): cv.boolean,
+                vol.Optional("reviewed_related", default=list): vol.All(
+                    [vol.All(cv.string, vol.Match(r"^[1-9][0-9]{0,9}$"))], vol.Length(max=100)
+                ),
                 vol.Required("decision"): vol.In(["accept", "decline"]),
             }
         ),

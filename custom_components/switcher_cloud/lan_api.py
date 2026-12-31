@@ -12,7 +12,6 @@ from aioswitcher.api import Command, SwitcherApi
 from aioswitcher.api.remotes import SwitcherBreezeRemote
 from aioswitcher.device import (
     DeviceState,
-    DeviceType,
     ShutterChildLock,
     ShutterDirection,
     ThermostatFanLevel,
@@ -31,8 +30,9 @@ from .devices import (
     is_water_heater,
     model_code,
 )
+from .lan_config import MODELS, SL04, LanModel
+from .lan_sl04 import SL04Client
 
-_MODELS = {model.hex_rep.upper(): model for model in DeviceType}
 _BREEZE_FIELDS = {
     "state": DeviceState,
     "mode": ThermostatMode,
@@ -41,8 +41,8 @@ _BREEZE_FIELDS = {
 }
 
 
-def model_for(st: dict) -> DeviceType | None:
-    """Require both libraries to recognize the same model and cloud line."""
+def model_for(st: dict) -> LanModel | None:
+    """Require the LAN adapter and cloud inventory to agree on model and line."""
     code = model_code(st.get("device_type"))
     line, kind = st.get("line_no", 0), st.get("line_type", 0)
     if not code or type(line) is not int or type(kind) is not int:
@@ -52,7 +52,7 @@ def model_for(st: dict) -> DeviceType | None:
         return None
     if family is not Family.MIX and (line or kind):
         return None
-    return _MODELS.get(code)
+    return MODELS.get(code)
 
 
 def _index(st: dict) -> int:
@@ -61,6 +61,12 @@ def _index(st: dict) -> int:
         return 0
     lines = PANEL_LINES[st["device_type"].upper()]
     return lines[:st["line_no"] - 1].count(st["line_type"])
+
+
+def _light_index(api: SwitcherApi | SL04Client, st: dict) -> int:
+    if isinstance(api, SL04Client) and st["device_type"].lower() != SL04.hex_rep:
+        raise TypeError("Mismatched Switcher SL04 client")
+    return _index(st)
 
 
 def _breeze_supported(st: dict, args: dict) -> bool:
@@ -205,11 +211,21 @@ def _breeze_state(response, st: dict) -> dict:
     }
 
 
-async def read(api: SwitcherApi, st: dict) -> dict:
+async def read(api: SwitcherApi | SL04Client, st: dict) -> dict:
     """Read only the indicated model and circuit, returning fresh state fields."""
     if model_for(st) is None:
         raise ValueError("Unsupported Switcher LAN model or line")
     family = Family(st["family"])
+    # Unlike the API argument, the response uses the absolute circuit ordinal.
+    offset = 76 + 16 * (st["line_no"] - 1 if family is Family.MIX else 0)
+    if family is Family.MIX and st["line_type"] == LIGHT_LINE:
+        light = await api.get_light_state(index=_light_index(api, st))
+        raw = _frame(light, offset + 1)
+        if raw[offset] not in (0, 1) or not isinstance(light.state, DeviceState):
+            raise ValueError("Invalid Switcher light state")
+        return {"on": light.state is DeviceState.ON}
+    if isinstance(api, SL04Client):
+        raise TypeError("Mismatched Switcher SL04 client")
     if family is Family.PLUG:
         return _power_state(await api.get_state(), st)
     if family is Family.BATH_HEATER:
@@ -217,16 +233,7 @@ async def read(api: SwitcherApi, st: dict) -> dict:
     if family is Family.AIRCON:
         return _breeze_state(await api.get_breeze_state(), st)
 
-    index = _index(st)
-    # Unlike the API argument, the response uses the absolute circuit ordinal.
-    offset = 76 + 16 * (st["line_no"] - 1 if family is Family.MIX else 0)
-    if family is Family.MIX and st["line_type"] == LIGHT_LINE:
-        response = await api.get_light_state(index=index)
-        raw = _frame(response, offset + 1)
-        if raw[offset] not in (0, 1) or not isinstance(response.state, DeviceState):
-            raise ValueError("Invalid Switcher light state")
-        return {"on": response.state is DeviceState.ON}
-    response = await api.get_shutter_state(index=index)
+    response = await api.get_shutter_state(index=_index(st))
     raw = _frame(response, offset + 4)
     if (
         type(response.position) is not int or not 0 <= response.position <= 100
@@ -244,13 +251,16 @@ async def read(api: SwitcherApi, st: dict) -> dict:
     }
 
 
-async def write(api: SwitcherApi, st: dict, op: str, args: dict) -> None:
+async def write(api: SwitcherApi | SL04Client, st: dict, op: str, args: dict) -> None:
     """Dispatch once. The caller must confirm with a subsequent read."""
     if not can_write(st, op, args):
         raise ValueError("Unsupported Switcher LAN command or arguments")
-    index = _index(st)
     if op == "power" and st["family"] == Family.MIX:
-        response = await api.set_light(DeviceState.ON if args["on"] else DeviceState.OFF, index=index)
+        response = await api.set_light(
+            DeviceState.ON if args["on"] else DeviceState.OFF, index=_light_index(api, st)
+        )
+    elif isinstance(api, SL04Client):
+        raise TypeError("Mismatched Switcher SL04 client")
     elif op == "power":
         response = await api.control_device(
             Command.ON if args["on"] else Command.OFF, minutes=args["seconds"] // 60
@@ -258,12 +268,12 @@ async def write(api: SwitcherApi, st: dict, op: str, args: dict) -> None:
     elif op == "shutdown":
         response = await api.set_auto_shutdown(timedelta(seconds=args["seconds"]))
     elif op == "position":
-        response = await api.set_position(args["position"], index=index)
+        response = await api.set_position(args["position"], index=_index(st))
     elif op == "stop":
-        response = await api.stop_shutter(index=index)
+        response = await api.stop_shutter(index=_index(st))
     elif op == "lock":
         response = await api.set_shutter_child_lock(
-            ShutterChildLock.ON if args["locked"] else ShutterChildLock.OFF, index=index
+            ShutterChildLock.ON if args["locked"] else ShutterChildLock.OFF, index=_index(st)
         )
     elif op == "breeze":
         response = await api.control_breeze_device(**args)

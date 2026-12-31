@@ -10,13 +10,15 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from aioswitcher.api import SwitcherApi
+from aioswitcher.device import DeviceType
 from homeassistant.exceptions import HomeAssistantError
 
 from . import lan_api
 from .api import SwitcherApiError, SwitcherClient
 from .const import DOMAIN
 from .devices import model_code
-from .lan_config import valid_config
+from .lan_config import SL04, valid_config
+from .lan_sl04 import SL04Client
 
 if TYPE_CHECKING:
     from .coordinator import SwitcherCloudCoordinator
@@ -55,10 +57,13 @@ def _same(st: Row, current: Row) -> bool:
     )
 
 
-def _connection(st: Row, cfg: Row) -> SwitcherApi:
-    return SwitcherApi(
-        lan_api.model_for(st), cfg["host"], cfg["device_id"], cfg["device_key"], cfg.get("token")
-    )
+def _connection(st: Row, cfg: Row) -> SwitcherApi | SL04Client:
+    model = lan_api.model_for(st)
+    if model is SL04:
+        return SL04Client(cfg["host"], cfg["device_id"], cfg.get("token"))
+    if not isinstance(model, DeviceType):
+        raise TypeError("Unsupported Switcher LAN model or line")
+    return SwitcherApi(model, cfg["host"], cfg["device_id"], cfg["device_key"], cfg.get("token"))
 
 
 async def _observe(st: Row, cfg: Row) -> Row:

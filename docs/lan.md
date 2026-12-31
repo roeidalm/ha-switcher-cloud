@@ -25,7 +25,9 @@ The LAN adapter uses [aioswitcher](https://github.com/TomerFi/aioswitcher). Dire
 | Breeze | Basic climate control using an already paired remote, readings | 10000 | None |
 | On Wall S216 | Cloud only | — | — |
 
-Support is experimental. Version 6.8 of the library lacks SL04 and has more limited discovery than 6.9. The model picker uses the library installed by Home Assistant. A mixed panel uses the same address for all accessible lines and separate shutter and light indices. Timed lighting and Breeze timers use the cloud. The adapter never rounds a timer to a different duration.
+Support is experimental. The adapter covers 18 of the 19 known product identifiers. On hosts using aioswitcher 6.8 the SL04 requires manual pairing. Its compatibility client uses the library's public token, framing and message helpers for all four circuits. Synthetic tests compare all four reads and both switch commands per line against version 6.9. Hosts with native SL04 support use it directly. Discovery in 6.8 is more limited than in 6.9. A mixed panel uses the same address for all accessible lines and separate shutter and light indices. Timed lighting and Breeze timers use the cloud. The adapter never rounds a timer to a different duration.
+
+To switch between the two local modes, select **Reuse the saved connection to change modes**. Review and confirm the private address and ID. The key and token stay hidden. A concurrent edit or a changed device identity cancels the operation.
 
 ## Routing and availability
 

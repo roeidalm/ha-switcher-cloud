@@ -22,9 +22,11 @@ NOW = 1_800_000_000
 EMPTY = struct.pack("<HI", 0, 0)
 
 
-def page(*, mid=73, kind=108, state=2, result=0, expiry=0, text=b"private text", remaining=0):
+def page(
+    *, mid=73, kind=108, state=2, result=0, expiry=0, text=b"private text", remaining=0, ref=123
+):
     row = bytearray(100)
-    struct.pack_into("<IHBBI", row, 0, mid, kind, 0, 0, 123)
+    struct.pack_into("<IHBBI", row, 0, mid, kind, 0, 0, ref)
     row[12:17] = b"offer"
     struct.pack_into("<BBIIIB", row, 62, state, 1, expiry, NOW, NOW, result)
     struct.pack_into("<H", row, 98, len(text))
@@ -440,3 +442,178 @@ async def test_signal_time_while_paused_and_monotonic_debounce(open_inbox, fetch
         assert schedule.call_count == 2
     assert box.status()["last_signal"] == NOW - 100
     fetch.assert_not_called()
+
+
+async def test_same_reference_is_only_a_hint_across_pages_and_restart(open_inbox, fetch, send):
+    box = await open_inbox()
+    fetch.side_effect = [
+        combine(page(), page(mid=75, ref=0), remaining=2),
+        combine(page(), page(mid=74, text=b"another offer"), page(mid=76, ref=0)),
+    ]
+    view = await box.async_list()
+    assert view.related == {"73": ["74"], "74": ["73"], "75": [], "76": []}
+    assert not view.recent
+    box.close()
+    restarted = await open_inbox()
+    cached = await restarted.async_list(cached_only=True)
+    assert cached.related == view.related and not cached.recent
+    assert cached.saved == set(view.related)
+    other = await open_inbox(entry_id="other")
+    assert not (await other.async_list(cached_only=True)).related
+    assert fetch.call_count == 2
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("accept", [True, False])
+async def test_double_answer_requires_review_of_just_the_answered_ids(
+    open_inbox, fetch, send, accept
+):
+    box = await open_inbox()
+    fetch.return_value = combine(page(), page(mid=74), page(mid=75, ref=77))
+    first, second, _ = (await box.async_list()).offers
+    result = await asyncio.gather(
+        box.async_respond("73", accept=accept, selected=first),
+        box.async_respond("74", accept=not accept, selected=second),
+        return_exceptions=True,
+    )
+    assert result[0] is None and isinstance(result[1], inbox.RelatedDecision)
+    send.assert_called_once_with(box.client, first, accept=accept)
+    assert "private text" not in str(box.data["blocked"])
+    box.close()
+    restarted = await open_inbox()
+    cached = await restarted.async_list(cached_only=True)
+    assert cached.related == {"74": [], "75": []}
+    assert cached.recent == {"74": ["73"]}
+    assert "73" not in str(restarted.status())
+    fetch.return_value = EMPTY
+    with pytest.raises(inbox.RelatedDecision):
+        await restarted.async_respond(
+            "74", accept=False, allow_saved=True, reviewed_related=frozenset({"75"})
+        )
+    reviewed = frozenset({"73"})
+    with pytest.raises(inbox.SavedOnly):
+        await restarted.async_respond(
+            "74", selected=second, accept=False, reviewed_related=reviewed
+        )
+    await restarted.async_respond(
+        "74", selected=second, accept=False, reviewed_related=reviewed, allow_saved=True
+    )
+    assert send.call_count == 2
+    send.assert_called_with(restarted.client, second, accept=False)
+
+
+async def test_changed_decision_history_invalidates_review(open_inbox, fetch, send, clock):
+    box = await open_inbox()
+    fetch.return_value = combine(page(result=5), page(mid=74))
+    view = await box.async_list()
+    assert view.recent == {"74": ["73"]}
+    reviewed = frozenset(view.recent["74"])
+    fetch.return_value = combine(page(mid=74), page(mid=80, state=4))
+    with pytest.raises(inbox.RelatedDecision):
+        await box.async_respond("74", accept=True, reviewed_related=reviewed)
+    assert (await box.async_list(cached_only=True)).recent == {"74": ["73", "80"]}
+    clock.return_value = NOW + inbox.TTL
+    fetch.return_value = page(mid=74)
+    assert not (await box.async_list()).recent
+    with pytest.raises(inbox.RelatedDecision):
+        await box.async_respond("74", accept=True, reviewed_related=reviewed)
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [Rejected(5), ConnectionError()])
+async def test_recent_decision_only_retained_if_delivery_possible(open_inbox, fetch, send, error):
+    box = await open_inbox()
+    fetch.return_value = combine(page(), page(mid=74), page(mid=75, ref=0))
+    send.side_effect = error
+    with pytest.raises(type(error)):
+        await box.async_respond("73", accept=True)
+    view = await box.async_list(cached_only=True)
+    assert view.recent == ({} if isinstance(error, Rejected) else {"74": ["73"]})
+    if not isinstance(error, Rejected):
+        with pytest.raises(inbox.RelatedDecision):
+            await box.async_respond("74", accept=False)
+    send.assert_called_once()
+
+
+async def test_expired_then_replayed_id_stays_blocked(open_inbox, fetch, send):
+    box = await open_inbox()
+    fetch.side_effect = [page(expiry=NOW, remaining=1), page(), page()]
+    assert not (await box.async_list()).offers
+    assert box.status()["last_read"]["expired"] == 1
+    with pytest.raises(StaleSelection):
+        await box.async_respond("73", accept=True, allow_saved=True)
+    send.assert_not_called()
+
+
+async def test_malformed_empty_reply_cannot_authorize_saved_copy(open_inbox, fetch, send):
+    box = await open_inbox()
+    fetch.side_effect = [page(), EMPTY + page(result=4)[6:]]
+    await box.async_list()
+    with pytest.raises(SwitcherApiError):
+        await box.async_respond("73", accept=True, allow_saved=True)
+    assert box.status()["last_check_failed"]
+    send.assert_not_called()
+
+
+async def test_expired_row_flood_does_not_evict_own_answer(open_inbox, fetch, send):
+    box = await open_inbox()
+    fetch.side_effect = [
+        page(),
+        combine(*(page(mid=100 + i, expiry=NOW) for i in range(inbox.MAX_OFFERS))),
+        combine(page(), page(mid=74)),
+    ]
+    await box.async_respond("73", accept=True)
+    await box.async_list()
+    view = await box.async_list()
+    assert [o.message_id for o in view.offers] == [74]
+    assert view.recent == {"74": ["73"]}
+    send.assert_called_once()
+
+
+@pytest.mark.parametrize("stop", [False, True])
+async def test_burst_after_first_read_gets_one_more_check_unless_paused(
+    hass, open_inbox, fetch, send, stop
+):
+    box = await open_inbox()
+    fetch.side_effect = [EMPTY, page()]
+    await box.async_watch("start")
+    box.push(1)
+    async_fire_time_changed(hass, datetime.now(UTC) + timedelta(seconds=2))
+    await hass.async_block_till_done()
+    fetch.assert_called_once()
+    box.push(2)
+    box.push(3)
+    if stop:
+        await box.async_watch("stop")
+    async_fire_time_changed(hass, datetime.now(UTC) + timedelta(seconds=8))
+    await hass.async_block_till_done()
+    assert fetch.call_count == (1 if stop else 2)
+    assert box.status()["saved_count"] == (0 if stop else 1)
+    assert not box.armed
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("problem", ["account", "expired"])
+async def test_executor_queue_delay_cannot_cross_account_or_expiry(
+    open_inbox, fetch, send, clock, problem
+):
+    box = await open_inbox()
+    fetch.return_value = page(expiry=NOW + 1)
+    (chosen,) = (await box.async_list()).offers
+    original = box.hass.async_add_executor_job
+
+    def delay(job, *args):
+        if getattr(job, "__name__", "") == "send":
+            if problem == "account":
+                box.client.uid = 43
+            else:
+                clock.return_value = NOW + 2
+        return original(job, *args)
+
+    with (
+        patch.object(box.hass, "async_add_executor_job", side_effect=delay),
+        pytest.raises(StaleSelection),
+    ):
+        await box.async_respond("73", accept=True, selected=chosen)
+    send.assert_not_called()
+    assert "73" not in box.data["blocked"]

@@ -102,6 +102,33 @@ async def test_public_catalog_never_sends_session(net):
     assert session.request.call_count == 1
 
 
+@pytest.mark.parametrize("key", ["S202_2.5", "S203_2.5", "S204_2.5"])
+async def test_secondary_catalog_has_no_session_or_followup(net, key):
+    co, response, session = net
+    response.body = (
+        b'{"version":"03.21","hashValue":"ok","authCode":"private",'
+        b'"url":"https://invalid.example/device.bin"}'
+    )
+    result = await webapi.get_catalog(co, key, 2)
+    assert result == {"version": "03.21", "hashValue": "ok"}
+    session.request.assert_called_once()
+    args, kwargs = session.request.call_args
+    assert args == ("GET", "http://appapi.switcher.co.il/Switcher/rest/getFirmwareVersion")
+    assert kwargs["params"] == {"version": "0", "firmKey": key, "firmType": "2", "Status": "1"}
+    assert kwargs["allow_redirects"] is False and "sample" not in repr(kwargs)
+    assert not co.client.mock_calls
+
+
+@pytest.mark.parametrize(
+    ("key", "slot"), [("S201_2.5", 2), ("S202_2.5", 2.0), ("S203_2.5", "2"), ("S205_2.5", 2)]
+)
+async def test_unknown_secondary_pair_never_contacts_catalog(net, key, slot):
+    co, _, session = net
+    with pytest.raises(api.SwitcherApiError):
+        await webapi.get_catalog(co, key, slot)
+    session.request.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("status", "body"),
     [

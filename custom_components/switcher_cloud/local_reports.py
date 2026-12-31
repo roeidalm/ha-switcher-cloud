@@ -105,6 +105,24 @@ def _monthly_estimates(
     return months
 
 
+def _days(states: Sequence[State], start: datetime, stop: datetime) -> list[dict]:
+    """Preserve partial and missing local days, including DST transitions."""
+    days = []
+    first = 0
+    while start < stop:
+        day = dt_util.as_local(start).date()
+        end = min(stop, dt_util.start_of_local_day(day + timedelta(days=1)).astimezone(UTC))
+        last = bisect_left(states, end, lo=first, key=attrgetter("last_updated"))
+        segment = _estimate(states[max(0, first - 1):last], start, end, 0)
+        days.append({
+            "date": day.isoformat(),
+            "kwh": segment["estimated_kwh"],
+            "missing_seconds": segment["missing_seconds"],
+        })
+        first, start = last, end
+    return days
+
+
 def _records(states: Sequence[State], page: int, size: int) -> dict:
     fields = ("current_position", "temperature", "fan_mode", "swing_mode", "hvac_action")
     changes = []
@@ -131,6 +149,7 @@ def _read(
     data: Mapping,
     page_size: int,
     monthly: bool,
+    daily: bool = False,
 ) -> dict:
     """Import the optional Recorder component and process samples in its executor."""
     from homeassistant.components.recorder.history import get_significant_states
@@ -147,7 +166,10 @@ def _read(
     if monthly:
         return {"months": _monthly_estimates(states, start, stop, data["tariff_ils_per_kwh"])}
     if cost:
-        return _estimate(states, start, stop, data["tariff_ils_per_kwh"])
+        usage = _estimate(states, start, stop, data["tariff_ils_per_kwh"])
+        if daily:
+            usage["days"] = _days(states, start, stop)
+        return usage
     return _records(states, data["page"], page_size)
 
 
@@ -160,12 +182,13 @@ async def local_report(
     page_size: int,
     *,
     monthly: bool,
+    daily: bool = False,
 ) -> dict:
     """Use only local samples from the selected, registered Switcher entity."""
     entity_id = _entity(hass, co, data, "tariff_ils_per_kwh" in data)
     if "recorder" not in hass.config.components:
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key="history_recorder")
     result = await get_instance(hass).async_add_executor_job(
-        _read, hass, entity_id, start, stop, data, page_size, monthly
+        _read, hass, entity_id, start, stop, data, page_size, monthly, daily
     )
     return {"entity_id": entity_id, "scope": "entity", **result}

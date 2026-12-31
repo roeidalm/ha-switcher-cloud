@@ -92,10 +92,13 @@ async def post(coordinator: SwitcherCloudCoordinator, path: str, data: dict) -> 
 
 
 async def get_catalog(coordinator: SwitcherCloudCoordinator, firm_key: str, firm_type: int) -> dict:
-    """Query only the four product/slot pairs shown in Switcher's version check."""
-    from .firmware import CATALOG
+    """Query only the four primary and three secondary slots used by the app."""
+    from .firmware import CATALOG, SECONDARY_CATALOG
 
-    if type(firm_type) is not int or (firm_key, firm_type) not in CATALOG.values():
+    pair = (firm_key, firm_type)
+    if type(firm_type) is not int or (
+        pair not in CATALOG.values() and pair not in SECONDARY_CATALOG.values()
+    ):
         raise SwitcherApiError("Unsupported firmware catalog")
     record = await _request(
         coordinator.hass,

@@ -41,6 +41,10 @@ class SavedOnly(StaleSelection):
     """The exact reviewed offer survives only in the cache and needs new consent."""
 
 
+class RelatedDecision(StaleSelection):
+    """A decision on another ID with the same reference needs explicit review."""
+
+
 @dataclass(frozen=True)
 class InboxView:
     offers: list[Invitation]
@@ -48,6 +52,9 @@ class InboxView:
     saved: set[str]
     # Local use-until timestamps, bounded by both cache TTL and reported expiry.
     expires: dict[str, int] = field(default_factory=dict)
+    # References are hints, not device identifiers. Never merge or answer by reference.
+    related: dict[str, list[str]] = field(default_factory=dict)
+    recent: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -95,6 +102,7 @@ class Inbox:
         self._last_read: dict[str, int | bool] = {}
         self._last_push = 0
         self._next_push = 0.0
+        self._push_pending = False
         self._save_failed = False
 
     @property
@@ -149,7 +157,12 @@ class Inbox:
             self._cancel = None
 
     @callback
-    def _schedule(self, delay: int) -> None:
+    def _schedule(self, delay: float) -> None:
+        if not self.armed:
+            self._push_pending = False
+        elif self._push_pending and self._cancel and delay == POLL:
+            # Saving an older in-flight page must not postpone a newer signal.
+            return
         if self._cancel:
             self._cancel()
             self._cancel = None
@@ -167,10 +180,18 @@ class Inbox:
         now = self.hass.loop.time()
         if self.armed and now >= self._next_push:
             self._next_push = now + 5
+            self._push_pending = True
             self._schedule(1)
+        elif self.armed and not self._push_pending:
+            # Another signal arrived after the previous read, within the burst.
+            # Read once more at the end of the debounce interval.
+            self._push_pending = True
+            self._schedule(max(1, self._next_push - now))
+            self._next_push += 5
 
     async def _tick(self, _now: datetime) -> None:
         self._cancel = None
+        self._push_pending = False
         if self._closed:
             return
         previously_failed = self._failed
@@ -313,10 +334,9 @@ class Inbox:
             item = row.offer
             key = str(item.message_id)
             old = offers.get(key)
-            # Only a plausible absolute timestamp is usable as an upper bound.
-            expires = row.expiry if row.expiry >= 1_000_000_000 else now + TTL
+            expires = row.expires_at or now + TTL
             expired = expires <= time.time()
-            if read is not None:
+            if read is not None and read.categories.get(key) not in ("resolved", "expired"):
                 if not row.is_share:
                     read.categories[key] = "other"
                 elif row.resolved:
@@ -326,9 +346,19 @@ class Inbox:
                 else:
                     read.categories[key] = "pending"
             if not row.actionable or expired:
-                if old or (row.is_share and row.resolved and key not in blocked):
+                if old or (row.is_share and key not in blocked):
                     offers.pop(key, None)
                     blocked[key] = {"until": now + TTL}
+                    dirty = True
+                if (
+                    row.is_share
+                    and row.resolved
+                    and item.reference
+                    and not blocked[key].get("reference")
+                ):
+                    # Retain only enough metadata to warn about another recent
+                    # decision. Never retain an answered invitation's text here.
+                    blocked[key]["reference"] = item.reference
                     dirty = True
                 live.discard(key)
                 continue
@@ -353,20 +383,43 @@ class Inbox:
                 old["until"] = expires
                 dirty = True
         if dirty:
-            for group in (offers, blocked):
-                while len(group) > MAX_OFFERS:
-                    del group[next(iter(group))]
+            while len(offers) > MAX_OFFERS:
+                del offers[next(iter(offers))]
+            while len(blocked) > MAX_OFFERS:
+                # Resolve overflow without displacing our own recent decisions
+                # with an entire page of expired or already-resolved messages.
+                victim = next(
+                    (k for k, v in blocked.items() if not v.get("local")), next(iter(blocked))
+                )
+                del blocked[victim]
             await self._save()
             self._schedule(POLL)
         return remaining
 
     def _view(self, live: set[str], remaining: int) -> InboxView:
         offers = self.data["offers"]
+        items = [Invitation(**r["offer"]) for r in offers.values()]
+        pending: dict[int, list[str]] = {}
+        answered: dict[int, list[str]] = {}
+        for item in items:
+            if item.reference:
+                pending.setdefault(item.reference, []).append(str(item.message_id))
+        for key, record in self.data["blocked"].items():
+            if ref := record.get("reference"):
+                answered.setdefault(ref, []).append(key)
+        related, recent = {}, {}
+        for item in items:
+            key = str(item.message_id)
+            related[key] = [mid for mid in pending.get(item.reference, []) if mid != key]
+            if item.reference in answered:
+                recent[key] = answered[item.reference].copy()
         return InboxView(
-            [Invitation(**r["offer"]) for r in offers.values()],
+            items,
             remaining,
             offers.keys() - live,
             {key: record["until"] for key, record in offers.items()},
+            related,
+            recent,
         )
 
     async def _refresh(self) -> InboxView:
@@ -409,6 +462,7 @@ class Inbox:
         accept: bool,
         selected: Invitation | None = None,
         allow_saved: bool = False,
+        reviewed_related: frozenset[str] = frozenset(),
     ) -> None:
         """Act only on an explicit, previously displayed or freshly matched choice."""
         async with self.lock:
@@ -421,6 +475,8 @@ class Inbox:
             # replaced on an unseen page. Never offer or use saved consent here.
             if key in view.saved and (view.remaining or self._failed):
                 raise StaleSelection
+            if reviewed_related != frozenset(view.recent.get(key, [])):
+                raise RelatedDecision
             if key in view.saved and not allow_saved:
                 if selected == match and view.expires[key] > time.time():
                     raise SavedOnly
@@ -428,20 +484,26 @@ class Inbox:
             # Mark pending before sending. Even an ambiguous socket failure
             # must not cause an automatic retry or a second concurrent answer.
             record = self.data["offers"].pop(key)
-            self.data["blocked"][key] = {"until": int(time.time()) + TTL}
+            self.data["blocked"][key] = {"until": int(time.time()) + TTL, "local": True}
+            if match.reference:
+                self.data["blocked"][key]["reference"] = match.reference
             await self._save()
-            self._check_account()
             if self._save_failed:
                 self.data["offers"][key] = record
                 del self.data["blocked"][key]
                 raise SwitcherApiError("Could not persist the pending decision")
-            if record["until"] <= time.time():
-                raise StaleSelection
+            uid = self.data["uid"]
+
+            def send() -> None:
+                # Account and expiry can change while waiting for the executor.
+                if self._closed or self.client.uid != uid or record["until"] <= time.time():
+                    raise StaleSelection
+                send_decision(self.client, match, accept=accept)
+
             try:
-                await self.hass.async_add_executor_job(
-                    lambda: send_decision(self.client, match, accept=accept)
-                )
-            except Rejected:
+                self._check_account()
+                await self.hass.async_add_executor_job(send)
+            except (Rejected, StaleSelection):
                 self.data["offers"][key] = record
                 del self.data["blocked"][key]
                 await self._save()

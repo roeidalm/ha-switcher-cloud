@@ -7,7 +7,8 @@ import base64
 import tempfile
 from collections import Counter
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from homeassistant import bootstrap, loader
 from homeassistant.core import HomeAssistant
@@ -118,6 +119,23 @@ async def run(directory: str) -> None:
             counts = Counter(s.domain for s in hass.states.async_all())
             print("Fleet", len(PRODUCTS), len(fleet), counts)
             print("Actions", sorted(hass.services.async_services()["switcher_cloud"]))
+            from custom_components.switcher_cloud import panel
+
+            # Use HA's actual WebSocket decorators and sidebar registry. Only
+            # static path registration is mocked, so no HTTP server is started.
+            with patch.object(hass, "http", SimpleNamespace(async_register_static_paths=AsyncMock())):
+                hass.config.components.add("frontend")
+                try:
+                    await panel.setup_panel(hass)
+                    await panel.add_panel(hass, entry.entry_id)
+                    assert len(panel.snapshot(hass)[0]["devices"]) == len(fleet)
+                    msg = {"type": "switcher_cloud/activity", "id": 1, "entry": entry.entry_id,
+                           "key": next(iter(fleet)), "days": 7}
+                    assert panel.activity_command._ws_schema(msg) == msg
+                    panel.remove_panel(hass, entry.entry_id)
+                finally:
+                    hass.config.components.remove("frontend")
+            print("Admin panel, device inventory and WebSocket schema OK")
             assert counts["climate"] == 1 and counts["light"] == 16 and counts["cover"] == 5
             assert counts["water_heater"] == 6 and counts["switch"] == 13
             assert counts["update"] == 4

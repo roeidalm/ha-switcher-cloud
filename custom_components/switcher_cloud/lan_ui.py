@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 import voluptuous as vol
-from aioswitcher.device import DeviceType
 from homeassistant.config_entries import ConfigEntryState, ConfigFlowResult
 from homeassistant.helpers.selector import (
     SelectSelector,
@@ -17,15 +17,30 @@ from homeassistant.helpers.selector import (
 
 from .const import DOMAIN
 from .lan_api import model_for
-from .lan_config import endpoint_errors, valid_config
-from .lan_discovery import discover
+from .lan_config import LanModel, endpoint_errors, valid_config
+from .lan_discovery import _mac, discover
 
-_MODES = ["prefer_local", "local", "cloud"]
+_LOCAL_MODES = ["prefer_local", "local"]
+_MARKERS = {"local": "●", "prefer_local": "◉"}
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="off"))
+_Identity = tuple[LanModel | None, str, bool]
 
 
-def _identity(row: dict) -> tuple[DeviceType | None, str]:
-    return model_for(row), str(row.get("dmac") or "")
+def _identity(row: dict) -> _Identity:
+    return model_for(row), str(row.get("dmac") or ""), row.get("owner") is True
+
+
+def _reusable(config: dict | None, row: dict) -> bool:
+    """Only reuse a complete binding for the same identifiable physical device."""
+    model, mac, _ = _identity(row)
+    return (
+        model is not None
+        and _mac(row.get("dmac")) is not None
+        and config is not None
+        and valid_config(config)
+        and config["model"] == model.hex_rep.upper()
+        and config["dmac"] == mac
+    )
 
 
 def _devices(rows: dict) -> dict[str, dict]:
@@ -37,8 +52,8 @@ def _devices(rows: dict) -> dict[str, dict]:
         if type(did) is not int or not 0 < did <= 0xFFFFFFFF:
             continue
         key = str(did)
-        model, mac = _identity(row)
-        if model is None or (key in devices and _identity(devices[key]) != (model, mac)):
+        identity = _identity(row)
+        if identity[0] is None or (key in devices and _identity(devices[key]) != identity):
             ambiguous.add(key)
             continue
         devices.setdefault(key, row)
@@ -50,20 +65,35 @@ class LanSteps:
 
     _lan_did: str
     _lan_mode: str
-    _lan_targets: dict[str, tuple[DeviceType | None, str]]
+    _lan_targets: dict[str, _Identity]
+    _lan_routes: dict[str, dict]
     _lan_found: dict[str, str] | None
 
     def _lan_conflict(self, config: dict) -> bool:
         for entry in self.hass.config_entries.async_entries(DOMAIN):
             for did, other in entry.options.get("lan", {}).items():
-                if did == self._lan_did or not isinstance(other, dict):
+                if not isinstance(other, dict):
+                    continue
+                if did == self._lan_did and (
+                    entry is self.config_entry
+                    or (
+                        other.get("model") == config["model"]
+                        and other.get("dmac") == config["dmac"]
+                        and _mac(config["dmac"]) is not None
+                    )
+                ):
                     continue
                 if (
                     other.get("host") == config["host"]
-                    or str(other.get("device_id")).lower() == config["device_id"]
+                    or str(other.get("device_id")).lower() == config["device_id"].lower()
                 ):
                     return True
         return False
+
+    def _lan_changed(self) -> bool:
+        """Do not replace or delete a binding another options flow just edited."""
+        routes = self.config_entry.options.get("lan", {})
+        return routes.get(self._lan_did) != self._lan_routes.get(self._lan_did)
 
     def _lan_save(self, config: dict | None) -> ConfigFlowResult:
         options = dict(self.config_entry.options)
@@ -77,44 +107,57 @@ class LanSteps:
         self._lan_found = None
         return self.async_create_entry(title="", data=options)
 
+    def _lan_picker(self, devices: dict, errors: dict | None = None) -> ConfigFlowResult:
+        self._lan_targets = {key: _identity(row) for key, row in devices.items()}
+        routes = self.config_entry.options.get("lan", {})
+        self._lan_routes = deepcopy(routes)
+        labels = {}
+        for key, row in devices.items():
+            marker = "○"
+            if key in routes:
+                marker = _MARKERS[routes[key]["mode"]] if _reusable(routes[key], row) else "◆"
+            labels[key] = f"{marker} {row.get('name') or 'Switcher'} (#{key})"
+        for key in routes:
+            labels.setdefault(key, f"◆ Switcher (#{key})")
+        if not labels:
+            return self.async_abort(reason="lan_empty")
+        fields = {
+            vol.Required("device"): vol.In(labels),
+            vol.Required("mode"): SelectSelector(
+                SelectSelectorConfig(options=[*_LOCAL_MODES, "cloud"], translation_key="lan_mode")
+            ),
+            vol.Required("discover", default=False): bool,
+        }
+        if routes:
+            fields[vol.Required("reuse", default=False)] = bool
+        return self.async_show_form(
+            step_id="lan", data_schema=vol.Schema(fields), errors=errors, last_step=False
+        )
+
     async def async_step_lan(self, user_input=None) -> ConfigFlowResult:
         entry = self.config_entry
         if entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="unavailable")
         devices = _devices(entry.runtime_data.data or {})
-        routes = entry.options.get("lan", {})
         if user_input is None:
-            self._lan_targets = {key: _identity(row) for key, row in devices.items()}
-            labels = {
-                key: f"{'●' if key in routes else '○'} {row.get('name') or 'Switcher'} (#{key})"
-                for key, row in devices.items()
-            }
-            for key in routes:
-                labels.setdefault(key, f"● Switcher (#{key})")
-            if not labels:
-                return self.async_abort(reason="lan_empty")
-            return self.async_show_form(
-                step_id="lan",
-                data_schema=vol.Schema(
-                    {
-                        vol.Required("device"): vol.In(labels),
-                        vol.Required("mode"): SelectSelector(
-                            SelectSelectorConfig(options=_MODES, translation_key="lan_mode")
-                        ),
-                        vol.Required("discover", default=False): bool,
-                    }
-                ),
-                last_step=False,
-            )
+            return self._lan_picker(devices)
 
         self._lan_did = user_input["device"]
         self._lan_mode = user_input["mode"]
         self._lan_found = None
+        if self._lan_changed():
+            return self.async_abort(reason="stale")
         if self._lan_mode == "cloud":
             return self._lan_save(None)
         row = devices.get(self._lan_did)
         if row is None or self._lan_targets.get(self._lan_did) != _identity(row):
             return self.async_abort(reason="lan_removed")
+        if user_input.get("reuse") is True:
+            if user_input.get("discover") is True:
+                return self._lan_picker(devices, {"reuse": "lan_reuse_discovery"})
+            if not _reusable(self._lan_routes.get(self._lan_did), row):
+                return self._lan_picker(devices, {"reuse": "lan_cannot_reuse"})
+            return await self.async_step_lan_reuse()
         if user_input.get("discover") is True:
             found = await discover(self.hass, row)
             if found:
@@ -129,14 +172,57 @@ class LanSteps:
     async def async_step_lan_manual(self, user_input=None) -> ConfigFlowResult:
         return self._lan_form(user_input)
 
-    def _lan_form(self, user_input=None, *, errors=None) -> ConfigFlowResult:
+    async def async_step_lan_reuse(self, user_input=None) -> ConfigFlowResult:
+        return self._lan_form(user_input, reuse=True)
+
+    def _lan_reuse_form(self, saved: dict, model: LanModel, user_input) -> ConfigFlowResult:
+        """Keep the destination and credentials together and out of editable fields."""
+        if self._lan_conflict(saved):
+            return self.async_abort(reason="lan_reuse_conflict")
+        errors = {}
+        if user_input is not None:
+            if user_input.get("mode") not in _LOCAL_MODES:
+                return self.async_abort(reason="stale")
+            self._lan_mode = user_input["mode"]
+            if user_input.get("confirm") is True:
+                return self._lan_save({**saved, "mode": self._lan_mode})
+            errors = {"confirm": "lan_permission"}
+        return self.async_show_form(
+            step_id="lan_reuse",
+            description_placeholders={
+                "model": model.value,
+                "device": self._lan_did,
+                "host": saved["host"],
+                "device_id": saved["device_id"],
+            },
+            data_schema=vol.Schema(
+                {
+                    vol.Required("mode", default=self._lan_mode): SelectSelector(
+                        SelectSelectorConfig(options=_LOCAL_MODES, translation_key="lan_mode")
+                    ),
+                    vol.Required("confirm", default=False): bool,
+                }
+            ),
+            errors=errors,
+            last_step=True,
+        )
+
+    def _lan_form(self, user_input=None, *, errors=None, reuse=False) -> ConfigFlowResult:
         entry = self.config_entry
         if entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="unavailable")
+        if self._lan_changed():
+            return self.async_abort(reason="stale")
         row = _devices(entry.runtime_data.data or {}).get(self._lan_did)
-        model, mac = self._lan_targets[self._lan_did]
-        if model is None or row is None or _identity(row) != (model, mac):
+        identity = self._lan_targets[self._lan_did]
+        model, mac, _ = identity
+        if model is None or row is None or _identity(row) != identity:
             return self.async_abort(reason="lan_removed")
+        if reuse:
+            saved = self._lan_routes.get(self._lan_did)
+            if saved is None or not _reusable(saved, row):
+                return self.async_abort(reason="lan_removed")
+            return self._lan_reuse_form(saved, model, user_input)
         found = self._lan_found
         errors = errors or {}
         if user_input is not None:

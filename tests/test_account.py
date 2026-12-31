@@ -107,7 +107,9 @@ def test_explicit_decision_never_refetches_and_propagates_rejection():
 
 
 @pytest.mark.parametrize(
-    "body", [b"", b"12345", page(row())[:-1], page(row(0)), page(row(), row()), page(row()[:97])]
+    "body",
+    [b"", b"12345", page(row())[:-1], page(row(0)), page(row(), row()), page(row()[:97]),
+     page() + row(), page(row()) + row(74)],
 )
 def test_invalid_inbox(body):
     with pytest.raises(SwitcherApiError):
@@ -206,6 +208,35 @@ def test_window_expansion_keeps_omitted_offers_but_honors_decisions():
     offers, remaining = ac.invitations(c)
     assert [offer.message_id for offer in offers] == [1, 3]
     assert remaining == 0
+
+
+@pytest.mark.parametrize("earlier", [row(result=4), row(state=5), row(text="earlier")])
+def test_expanded_page_cannot_restore_decided_or_reused_id(earlier):
+    c = fake()
+    c.request.side_effect = [reply(page(earlier, rest=1)), reply(page(row()))]
+    chosen = ac.parse_inbox(page(row()))[0][0]
+    with pytest.raises(ac.StaleSelection):
+        ac.respond(c, chosen, accept=True)
+    assert [call.args[0] for call in c.request.call_args_list] == [0x1411, 0x1411]
+
+
+def test_synchronous_response_rechecks_expiry_and_account():
+    chosen = ac.parse_inbox(page(row()))[0][0]
+    c = fake()
+    expired = bytearray(row())
+    struct.pack_into("<I", expired, 64, 1_800_000_000)
+    c.request.return_value = reply(page(expired))
+    with patch.object(ac.time, "time", return_value=1_800_000_000), pytest.raises(ac.StaleSelection):
+        ac.respond(c, chosen, accept=True)
+
+    def changed(*args, **kwargs):
+        c.uid = 43
+        return reply(page(row()))
+
+    c.request.side_effect = changed
+    with pytest.raises(ac.StaleSelection):
+        ac.respond(c, chosen, accept=True)
+    assert [call.args[0] for call in c.request.call_args_list] == [0x1411, 0x1411]
 
 
 def test_registration_limits():

@@ -29,6 +29,9 @@ CATALOG = {
     "01A8": ("S203_2.5", 1),
     "030B": ("S204_2.5", 1),
 }
+# FirmwareInfoCache (0x1003b7a84) also queries slot 2 on these three products.
+# The update entity continues to compare only the primary version.
+SECONDARY_CATALOG = {code: (CATALOG[code][0], 2) for code in ("01A7", "01A8", "030B")}
 CATALOG_TTL = 24 * 60 * 60
 PUBLICATION_DATE = 0x0113
 _VERSION = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,3}")
@@ -45,6 +48,7 @@ SCHEMA = vol.Schema(
             cv.string, vol.Match(r"^[1-9][0-9]{0,9}\Z"), vol.Coerce(int), vol.Range(max=0xFFFFFFFF)
         ),
         vol.Optional("check_latest", default=False): bool,
+        vol.Optional("check_secondary", default=False): bool,
         vol.Optional("read_publication_date", default=False): bool,
     }
 )
@@ -128,14 +132,28 @@ async def _inspect(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dic
     if key is None:
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="stale")
     st = dict(co.require_device(key))
+    client, uid = co.client, co.client.uid
     code = model_code(st.get("device_type"))
     installed = display_version(st.get("firmware"))
 
     def recheck() -> None:
         current = co.require_device(key)
-        if any(
-            current.get(field) != st.get(field)
-            for field in ("did_int", "device_type", "firmware", "owner", "device_pwd", "dmac")
+        if (
+            co.client is not client
+            or co.client.uid != uid
+            or any(
+                current.get(field) != st.get(field)
+                for field in (
+                    "did_int",
+                    "device_type",
+                    "firmware",
+                    "owner",
+                    "device_pwd",
+                    "dmac",
+                    "line_no",
+                    "line_type",
+                )
+            )
         ):
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="stale")
 
@@ -153,26 +171,39 @@ async def _inspect(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dic
             date_status = "failed"
         recheck()
 
-    latest = None
-    catalog_status = "unsupported"
-    if code in CATALOG:
-        latest = cached_version(co, code)
-        catalog_status = "cached" if latest else "not_requested"
-        if data["check_latest"]:
-            try:
-                latest = _catalog_version(await webapi.get_catalog(co, *CATALOG[code]))
-            except SwitcherAuthError:
-                raise
-            except (SwitcherApiError, OSError):
-                latest = None
-            recheck()
-            if latest:
-                catalog_status = "checked"
-                co.firmware_catalog[code] = (latest, time.monotonic())
+    pending: dict[str, str | None] = {}
+
+    async def lookup(
+        catalog: dict[str, tuple[str, int]], *, secondary: bool = False
+    ) -> tuple[str | None, str]:
+        if code not in catalog:
+            return None, "unsupported"
+        cache_key = f"{code}:2" if secondary else code
+        if not data["check_latest"] or (secondary and not data.get("check_secondary", False)):
+            cached = cached_version(co, cache_key)
+            return cached, "cached" if cached else "not_requested"
+        try:
+            version = _catalog_version(await webapi.get_catalog(co, *catalog[code]))
+        except SwitcherAuthError:
+            raise
+        except (SwitcherApiError, OSError):
+            version = None
+        recheck()
+        pending[cache_key] = version
+        return version, "checked" if version else "failed"
+
+    latest, catalog_status = await lookup(CATALOG)
+    secondary, secondary_status = await lookup(SECONDARY_CATALOG, secondary=True)
+    # A changed device/account during either request invalidates the whole read.
+    # Commit only normalized versions, and notify HA once for both images.
+    if pending:
+        now = time.monotonic()
+        for cache_key, version in pending.items():
+            if version:
+                co.firmware_catalog[cache_key] = (version, now)
             else:
-                catalog_status = "failed"
-                co.firmware_catalog.pop(code, None)
-            co.async_update_listeners()
+                co.firmware_catalog.pop(cache_key, None)
+        co.async_update_listeners()
 
     return {
         "did": did,
@@ -181,8 +212,11 @@ async def _inspect(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dic
         "publication_date": publication_date,
         "publication_date_status": date_status,
         "catalog_status": catalog_status,
-        "catalog_authenticated": False if latest else None,
+        "catalog_authenticated": False if latest or secondary else None,
         "latest_version": latest,
+        "secondary_version": secondary,
+        "secondary_status": secondary_status,
+        "catalog_consistent": _parts(latest) == _parts(secondary) if latest and secondary else None,
         "update_available": is_newer(latest, installed) if latest and installed else None,
         "cloud_install_supported": False,
     }
