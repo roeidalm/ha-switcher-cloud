@@ -410,7 +410,8 @@ def test_heater_33b_matches_aioswitcher_heater_parser():
 
 def test_curtain_blocks_match_aioswitcher_direction_encoding():
     # 65 B panel status: wifi + 4 x 16 B blocks; direction "0100" = up, "0001" = down
-    blk = lambda pos, lock, up, down: bytes([pos, lock, up, down, 1, 0, 0, 0]) + b"\x00" * 8
+    def blk(pos, lock, up, down):
+        return bytes([pos, lock, up, down, 1, 0, 0, 0]) + b"\x00" * 8
     b = bytes([60]) + blk(100, 0, 0, 0) + blk(40, 1, 1, 0) + blk(0, 0, 0, 1) + blk(0, 0, 0, 0)
     assert len(b) == 65
     l2 = devices.parse_curtain(b, 2)

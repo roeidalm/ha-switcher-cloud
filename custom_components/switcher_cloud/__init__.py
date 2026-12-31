@@ -10,6 +10,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import SwitcherCloudConfigEntry, SwitcherCloudCoordinator
+from .inbox import inbox_store
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -46,6 +47,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntry
 
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_hass_stop))
     await coordinator.async_config_entry_first_refresh()
+    await coordinator.inbox.async_load()
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     coordinator.start_realtime()
@@ -53,7 +55,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntry
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntry) -> bool:
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    await entry.runtime_data.inbox.async_close()
+    return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntry) -> None:
+    """Remove this account's saved inbox when its configuration is deleted."""
+    await inbox_store(hass, entry.entry_id).async_remove()
 
 
 async def async_remove_config_entry_device(

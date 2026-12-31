@@ -33,6 +33,27 @@ list_invitations:
       selector:
         config_entry:
           integration: switcher_cloud
+    cached_only:
+      default: false
+      selector:
+        boolean:
+
+watch_invitations:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    action:
+      required: true
+      selector:
+        select:
+          translation_key: inbox_action
+          options:
+            - status
+            - start
+            - stop
 
 respond_to_invitation:
   fields:
@@ -53,6 +74,10 @@ respond_to_invitation:
           options:
             - accept
             - decline
+    allow_saved:
+      default: false
+      selector:
+        boolean:
 
 manage_groups:
   fields:

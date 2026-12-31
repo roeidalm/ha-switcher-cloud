@@ -8,6 +8,14 @@ This community fork extends [Shaul Bar-Lev’s Switcher Cloud](https://github.co
 4. Under **Settings → Devices & services → Add integration**, select **Switcher Cloud**. Sign in using the invited account. An empty account can receive invitations.
 5. Under **Configure → Invitations**, verify the invitation, choose accept or decline, and confirm. Access depends on the role granted by the owner. Check the model and state before operating any device.
 
+## Watch for a new invitation
+
+Use the administrator action `switcher_cloud.watch_invitations` with your config entry and `action: start`. Check `action: status` for an armed watch, a successful first check, no storage failure and a first capture before requesting a new invitation. The watcher checks on an unread signal and every minute. It survives restarts and stops when it saves a new invitation, after seven days, or on `action: stop`. Starting a new watch after stopping resets the raw captures. Status and `list_invitations` with `cached_only: true` read only local data.
+
+The first inbox body, first nonempty body and first body with an actionable invitation may include other messages. While armed, the integration saves these bodies before filtering and keeps an in-progress copy during decoding. Private HA storage provides file permissions without additional encryption. Protect backups. Entries expire after seven days and are pruned while the integration is running or at the next load. Removing the config entry deletes its active store.
+
+Even without a watch, opening the inbox saves up to 100 pending invitations per account for up to seven days. Under **Configure → Invitations**, saved copies are identified by message ID. They require a separate confirmation. A saved copy may be expired or withdrawn. The server decides whether it can still be answered. The admin response action requires explicit `allow_saved: true` for a saved-only invitation. Do not automate acceptance. Watching and listing send no decisions or device commands.
+
 ## Before connecting
 
 The device must already have internet access and belong to a Switcher account. The integration uses outbound TCP port 9091 without TLS. Use a unique password and protect HA storage and backups. The report service uses unencrypted HTTP and is disabled by default. Enabling it allows a session token and account and device identifiers to travel without TLS. Choose Home Assistant as the data source to use Recorder instead.

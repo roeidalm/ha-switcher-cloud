@@ -21,6 +21,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import SwitcherApiError, SwitcherAuthError, SwitcherClient
 from .const import CONF_ACCOUNT, CONF_PASSWORD, DEFAULT_SCAN_INTERVAL, DOMAIN
+from .inbox import Inbox
 from .devices import (
     AUTO_SHUTDOWN_WRITABLE,
     CURTAIN_LINE,
@@ -76,6 +77,7 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
             update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
         )
         self.client = SwitcherClient(entry.data[CONF_ACCOUNT], entry.data[CONF_PASSWORD])
+        self.inbox = Inbox(hass, entry, self.client)
         self.firmware_catalog: dict[str, tuple[str, float]] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
         # did -> event set by any 0x0103 push while a confirm loop waits on it
@@ -119,6 +121,7 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
     @callback
     def stop_realtime(self) -> None:
         self._stopped = True
+        self.inbox.close()
         self._realtime_started = False
         for event in self._push_events.values():
             event.set()
@@ -139,6 +142,7 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
             return
         _LOGGER.debug("Received Switcher push for command %s", push.get("cmd"))
         if push.get("cmd") == 0x1402:
+            self.inbox.push(push["unread"])
             self.hass.bus.async_fire(
                 f"{DOMAIN}_inbox_changed",
                 {"config_entry_id": self.config_entry.entry_id, "unread": push["unread"]},

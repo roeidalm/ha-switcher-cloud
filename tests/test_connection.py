@@ -81,7 +81,8 @@ def _client(port) -> "api.SwitcherClient":
 
 
 def test_request_never_sent_before_login():
-    srv = FakeCloud(dead_after_replies=99); srv.start()
+    srv = FakeCloud(dead_after_replies=99)
+    srv.start()
     c = _client(srv.port)
     try:
         # several concurrent requests racing the very first connect
@@ -92,19 +93,23 @@ def test_request_never_sent_before_login():
             except Exception as e:  # noqa: BLE001
                 results.append(e)
         ts = [threading.Thread(target=go) for _ in range(4)]
-        for t in ts: t.start()
-        for t in ts: t.join(timeout=20)
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(timeout=20)
         assert all(r == [] for r in results), results
         assert srv.business_before_login == 0
         assert srv.logins == 1
     finally:
-        c.stop_listener(); srv.stop.set()
+        c.stop_listener()
+        srv.stop.set()
 
 
 def test_dead_session_is_detected_and_reconnected(monkeypatch):
     monkeypatch.setattr(api, "DEAD_AFTER", 3)
     monkeypatch.setattr(api, "HEARTBEAT_INTERVAL", 1)
-    srv = FakeCloud(dead_after_replies=1); srv.start()
+    srv = FakeCloud(dead_after_replies=1)
+    srv.start()
     c = _client(srv.port)
     try:
         assert c.get_devices() == []            # first session works once
@@ -121,13 +126,15 @@ def test_dead_session_is_detected_and_reconnected(monkeypatch):
         assert c.get_devices() == []            # and the new session answers
         assert c.stats["reconnects"] >= 1 and c.stats["last_error"]
     finally:
-        c.stop_listener(); srv.stop.set()
+        c.stop_listener()
+        srv.stop.set()
 
 
 def test_repeated_timeouts_force_reconnect(monkeypatch):
     monkeypatch.setattr(api, "RESET_AFTER_TIMEOUTS", 2)
     monkeypatch.setattr(api, "DEAD_AFTER", 10_000)          # disable the idle detector
-    srv = FakeCloud(dead_after_replies=1); srv.start()
+    srv = FakeCloud(dead_after_replies=1)
+    srv.start()
     c = _client(srv.port)
     try:
         assert c.get_devices() == []
@@ -142,7 +149,8 @@ def test_repeated_timeouts_force_reconnect(monkeypatch):
         assert srv.logins >= 2, "two timeouts in a row did not trigger a reconnect"
         assert c.get_devices() == []
     finally:
-        c.stop_listener(); srv.stop.set()
+        c.stop_listener()
+        srv.stop.set()
 
 
 class RefusingCloud(FakeCloud):
@@ -413,7 +421,8 @@ def test_session_dropped_by_the_coordinator_logs_in_again(monkeypatch):
     # F1: TCP open, server answers, session useless: drop_session() makes the
     # listener log in again; with no logged-in socket it touches nothing
     monkeypatch.setattr(api, "RETRY_FIRST", 0.05, raising=False)
-    srv = FakeCloud(dead_after_replies=10**6); srv.start()
+    srv = FakeCloud(dead_after_replies=10**6)
+    srv.start()
     c = _client(srv.port)
     try:
         c.drop_session()                         # nothing logged in: a no-op
@@ -423,14 +432,16 @@ def test_session_dropped_by_the_coordinator_logs_in_again(monkeypatch):
         devices_, _ = _wait_devices(c, 5)
         assert devices_ == [] and srv.logins == 2
     finally:
-        c.stop_listener(); srv.stop.set()
+        c.stop_listener()
+        srv.stop.set()
 
 
 def test_stop_during_connect_closes_the_late_socket(monkeypatch):
     # A connection that only finishes opening after unload must close
     # before transmitting credentials.
     monkeypatch.setattr(api, "HEARTBEAT_INTERVAL", 0.3)
-    srv = FakeCloud(dead_after_replies=10**6); srv.start()
+    srv = FakeCloud(dead_after_replies=10**6)
+    srv.start()
     c = _client(srv.port)
     real = socket.create_connection
     connecting, go = threading.Event(), threading.Event()
@@ -451,7 +462,9 @@ def test_stop_during_connect_closes_the_late_socket(monkeypatch):
         assert srv.logins == 0
         assert c._sock is None, "logged-in socket left open after stop"
     finally:
-        go.set(); c.stop_listener(); srv.stop.set()
+        go.set()
+        c.stop_listener()
+        srv.stop.set()
 
 
 class _Alive:
@@ -499,7 +512,8 @@ def test_reply_faster_than_the_sender_is_not_lost():
     assert c._pending == {}
 
 
-def test_delivery_uncertain_write_never_replayed():
+@pytest.mark.parametrize("command", [0x0201, 0x1411, 0x1403])
+def test_uncertain_write_or_inbox_read_never_replayed(command):
     class Broken(_ReplyingSock):
         def sendall(self, pkt):
             self.sent.append(pkt)
@@ -516,7 +530,7 @@ def test_delivery_uncertain_write_never_replayed():
     c._sock = sock = Broken(c)
     c._ready.set()
     with pytest.raises(api.SwitcherApiError, match="uncertain"):
-        c.request(0x0201, b"command", timeout=1)
+        c.request(command, b"command", timeout=1)
     assert len(sock.sent) == 1 and c._pending == {}
     assert c._sock is None
 
@@ -601,7 +615,8 @@ def test_wall_clock_step_is_not_a_dead_session(monkeypatch):
     # F8: an NTP step forward must not look like DEAD_AFTER seconds of silence
     monkeypatch.setattr(api, "DEAD_AFTER", 3)
     monkeypatch.setattr(api, "HEARTBEAT_INTERVAL", 0.3)
-    srv = FakeCloud(dead_after_replies=10**6); srv.start()
+    srv = FakeCloud(dead_after_replies=10**6)
+    srv.start()
     c = _client(srv.port)
     real, skew = time.time, {"s": 0.0}
     monkeypatch.setattr(api.time, "time", lambda: real() + skew["s"])
@@ -614,4 +629,5 @@ def test_wall_clock_step_is_not_a_dead_session(monkeypatch):
         assert c.get_devices() == []
         assert srv.logins == 1 and c.stats["reconnects"] == 0 and not c.stats["last_error"]
     finally:
-        c.stop_listener(); srv.stop.set()
+        c.stop_listener()
+        srv.stop.set()

@@ -46,6 +46,66 @@ def test_inbox_unicode_multiple_records_and_ignored_messages():
     assert ac.parse_inbox(page()) == ([], 0)
 
 
+def test_decode_before_filtering_keeps_read_resolved_and_unrelated_rows():
+    read = bytearray(row(state=2, result=2))
+    struct.pack_into("<BI", read, 63, 1, 1_800_000_000)
+    body = page(row(1, kind=401), read, row(4, state=4), row(5, result=5), rest=9)
+    rows, remaining = ac.parse_rows(body)
+    assert remaining == 9
+    assert [r.offer.message_id for r in rows] == [1, 73, 4, 5]
+    assert [r.is_share for r in rows] == [False, True, True, True]
+    assert [r.resolved for r in rows] == [False, False, True, True]
+    assert [r.actionable for r in rows] == [False, True, False, False]
+    assert rows[1] == ac.InboxRow(
+        ac.Invitation(73, "offer", "הזמנה למכשיר המטבח", 1000, 99), 108, 2, 2, 1, 1_800_000_000
+    )
+    assert ac.parse_inbox(body) == ([rows[1].offer], 9)
+
+
+def test_fetch_single_page_returns_unfiltered_bytes_even_if_truncated():
+    c = fake()
+    raw = page(row(9, kind=404), row(10), rest=5)[:-1]
+    c.request.return_value = reply(raw)
+    assert ac.fetch_page(c) == raw
+    c.request.assert_called_once_with(
+        0x1411, struct.pack("<IIB", 42, 0, 10), encrypted=False, relation_id=bytes(6)
+    )
+    with pytest.raises(SwitcherApiError):
+        ac.parse_rows(raw)
+
+
+@pytest.mark.parametrize("limit", [0, 101, -1, True])
+def test_invalid_page_size_prevents_request(limit):
+    c = fake()
+    with pytest.raises(ValueError):
+        ac.fetch_page(c, limit)
+    c.request.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid", [0, -1, 2**32, True, "1"])
+def test_invalid_account_or_message_id_prevents_request(invalid):
+    c = fake()
+    with pytest.raises(ac.StaleSelection):
+        ac.send_decision(c, ac.Invitation(invalid, "", "", 1000, 99), accept=True)
+    c.uid = invalid
+    with pytest.raises(SwitcherApiError):
+        ac.fetch_page(c)
+    with pytest.raises(SwitcherApiError):
+        ac.send_decision(c, ac.Invitation(73, "", "", 1000, 99), accept=False)
+    c.request.assert_not_called()
+
+
+def test_explicit_decision_never_refetches_and_propagates_rejection():
+    c = fake()
+    c.request.return_value = reply(cmd=0x1403, code=7)
+    chosen = ac.parse_rows(page(row(7, state=2)))[0][0].offer
+    with pytest.raises(ac.Rejected):
+        ac.send_decision(c, chosen, accept=True)
+    c.request.assert_called_once_with(
+        0x1403, struct.pack("<IHIB", 42, 1, 7, 4), encrypted=False, relation_id=bytes(6)
+    )
+
+
 @pytest.mark.parametrize(
     "body", [b"", b"12345", page(row())[:-1], page(row(0)), page(row(), row()), page(row()[:97])]
 )
@@ -135,6 +195,17 @@ def test_unread_window_expands_without_acking():
     assert ac.invitations(c)[0][0].message_id == 73
     assert [call.args[1][-1] for call in c.request.call_args_list] == [10, 24]
     assert all(call.args[0] == 0x1411 for call in c.request.call_args_list)
+
+
+def test_window_expansion_keeps_omitted_offers_but_honors_decisions():
+    c = fake()
+    c.request.side_effect = [
+        reply(page(row(1, state=2), row(2), rest=10)),
+        reply(page(row(2, result=5), row(3))),
+    ]
+    offers, remaining = ac.invitations(c)
+    assert [offer.message_id for offer in offers] == [1, 3]
+    assert remaining == 0
 
 
 def test_registration_limits():

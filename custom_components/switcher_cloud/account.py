@@ -129,54 +129,89 @@ class Invitation:
         return f"{self.title[:60]} {self.content[:180]} (#{self.message_id})".strip()
 
 
-def parse_inbox(body: bytes) -> tuple[list[Invitation], int]:
-    """Read variable-length entries. A truncated page is never actionable."""
+@dataclass(frozen=True)
+class InboxRow:
+    """Wire metadata kept separately from the user-visible invitation."""
+
+    offer: Invitation
+    kind: int
+    state: int
+    result: int
+    effective: int
+    expiry: int
+
+    @property
+    def is_share(self) -> bool:
+        return self.kind == SHARE_INVITE
+
+    @property
+    def resolved(self) -> bool:
+        return self.state in (ACCEPT, DECLINE) or self.result in (ACCEPT, DECLINE)
+
+    @property
+    def actionable(self) -> bool:
+        # State 2 can indicate receipt or reading without a sharing decision.
+        return self.is_share and not self.resolved
+
+
+def parse_rows(body: bytes) -> tuple[list[InboxRow], int]:
+    """Decode the whole page before filtering. Reject incomplete or ambiguous records."""
     if len(body) < INBOX_HEADER.size:
         raise SwitcherApiError("Truncated inbox header")
     count, remaining = INBOX_HEADER.unpack_from(body)
     offset = INBOX_HEADER.size
-    invitations = []
+    rows = []
     seen = set()
     for _ in range(count):
         if len(body) - offset < MESSAGE.size:
             raise SwitcherApiError("Truncated inbox record")
-        (mid, kind, _, _, ref, title, state, _, _, created, _, result, _, url_len, content_len) = (
-            MESSAGE.unpack_from(body, offset)
-        )
+        (
+            mid, kind, _, _, ref, title, state, effective, expiry, created, _, result,
+            _, url_len, content_len,
+        ) = MESSAGE.unpack_from(body, offset)
         start = offset + MESSAGE.size + url_len
         offset = start + content_len
         if len(body) < offset or mid in seen or not mid:
             raise SwitcherApiError("Invalid inbox record")
         seen.add(mid)
-        if (
-            kind == SHARE_INVITE
-            and state not in (ACCEPT, DECLINE)
-            and result not in (ACCEPT, DECLINE)
-        ):
-            invitations.append(
-                Invitation(mid, _text(title), _text(body[start:offset]), created, ref)
-            )
-    return invitations, remaining
+        offer = Invitation(mid, _text(title), _text(body[start:offset]), created, ref)
+        rows.append(InboxRow(offer, kind, state, result, effective, expiry))
+    return rows, remaining
+
+
+def parse_inbox(body: bytes) -> tuple[list[Invitation], int]:
+    """Return the pending sharing invitations from one page."""
+    rows, remaining = parse_rows(body)
+    return [row.offer for row in rows if row.actionable], remaining
+
+
+def _uid(client: SwitcherClient) -> int:
+    uid = client.uid
+    if type(uid) is not int or not 0 < uid <= 0xFFFFFFFF:
+        raise SwitcherApiError("Account is reconnecting")
+    return uid
+
+
+def fetch_page(client: SwitcherClient, limit: int = 10) -> bytes:
+    """Return a single checked response body, including its original count header."""
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("Invalid inbox page size")
+    return checked_request(client, UNREAD, struct.pack("<IIB", _uid(client), 0, limit))
 
 
 def invitations(client: SwitcherClient) -> tuple[list[Invitation], int]:
-    """Read the inbox without acknowledging any message, including unrelated ones."""
-    # The app initially requests ten at maxID 0. Never mark unrelated items read.
-    if not client.uid:
-        raise SwitcherApiError("Account is reconnecting")
-    body = checked_request(client, UNREAD, struct.pack("<IIB", client.uid, 0, 10))
-    offers, remaining = parse_inbox(body)
+    """List offers without sending a message update. Keep the first page on expansion."""
+    rows, remaining = parse_rows(fetch_page(client))
+    by_id = {row.offer.message_id: row for row in rows}
     if remaining:
-        # Expand the window in a single bounded read rather than guessing the
-        # cursor direction. Keep the first valid page if a larger size is refused.
+        # The server may omit already delivered messages in a second response.
         try:
-            larger = checked_request(
-                client, UNREAD, struct.pack("<IIB", client.uid, 0, min(100, remaining + 10))
-            )
+            more, remaining = parse_rows(fetch_page(client, min(100, remaining + 10)))
         except Rejected:
-            return offers, remaining
-        return parse_inbox(larger)
-    return offers, remaining
+            pass
+        else:
+            by_id.update((row.offer.message_id, row) for row in more)
+    return [row.offer for row in by_id.values() if row.actionable], remaining
 
 
 def respond(client: SwitcherClient, selected: Invitation, *, accept: bool) -> None:
@@ -184,9 +219,15 @@ def respond(client: SwitcherClient, selected: Invitation, *, accept: bool) -> No
     current, _ = invitations(client)
     if selected not in current:
         raise StaleSelection
-    payload = struct.pack(
-        "<IHIB", client.uid, 1, selected.message_id, ACCEPT if accept else DECLINE
-    )
+    send_decision(client, selected, accept=accept)
+
+
+def send_decision(client: SwitcherClient, selected: Invitation, *, accept: bool) -> None:
+    """Send one explicit decision after the caller verifies the account and offer."""
+    mid = selected.message_id
+    if type(mid) is not int or not 0 < mid <= 0xFFFFFFFF or type(accept) is not bool:
+        raise StaleSelection
+    payload = struct.pack("<IHIB", _uid(client), 1, mid, ACCEPT if accept else DECLINE)
     checked_request(client, RESPOND, payload)
 
 

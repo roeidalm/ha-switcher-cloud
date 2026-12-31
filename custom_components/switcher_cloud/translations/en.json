@@ -264,17 +264,34 @@
       }
     },
     "list_invitations": {
-      "name": "List pending invitations",
-      "description": "Return the account’s pending device invitations without accepting any.",
+      "name": "List device invitations",
+      "description": "Show invitations from Switcher and saved copies. This action never accepts or declines an invitation.",
       "fields": {
         "config_entry_id": {
           "name": "Switcher account"
+        },
+        "cached_only": {
+          "name": "Show saved copies only",
+          "description": "Read saved invitations from Home Assistant without contacting Switcher."
+        }
+      }
+    },
+    "watch_invitations": {
+      "name": "Watch for a device invitation",
+      "description": "Administrators can monitor the inbox until a new invitation arrives or seven days pass. Home Assistant checks when the unread count changes and every 60 seconds. It stores the first response body, the first nonempty one and the first one containing an invitation in private storage for up to seven days. It never replies automatically.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "action": {
+          "name": "Action",
+          "description": "Check status to see counts without fetching messages. Stopping keeps the saved copies."
         }
       }
     },
     "respond_to_invitation": {
       "name": "Respond to an invitation",
-      "description": "Accept or decline a pending invitation by its message ID.",
+      "description": "Send an acceptance or refusal immediately using the selected message ID.",
       "fields": {
         "config_entry_id": {
           "name": "Switcher account"
@@ -284,6 +301,10 @@
         },
         "decision": {
           "name": "Decision"
+        },
+        "allow_saved": {
+          "name": "Allow a reply using a saved invitation",
+          "description": "Enable only after reviewing the saved invitation. The reply can use its saved ID even if it disappeared after reading. The invitation may have expired."
         }
       }
     },
@@ -701,7 +722,7 @@
       },
       "inbox": {
         "title": "Invitations",
-        "description": "Choose an invitation and review the decision on the next screen. Other unread messages beyond this page: {remaining}.",
+        "description": "Saved invitation IDs · {saved}\n\nSaved copies may have expired. Select an invitation and a decision. You must confirm on the next screen before sending a reply.\n\nAdditional unread messages · {remaining}",
         "data": {
           "invitation": "Invitation",
           "decision": "Accept or decline"
@@ -730,6 +751,13 @@
       "confirm": {
         "title": "Confirm the change",
         "description": "Check the action and recipient before submitting. Closing this form cancels the request.",
+        "data": {
+          "confirm_action": "I confirm this action"
+        }
+      },
+      "confirm_saved": {
+        "title": "Confirm a reply to a saved invitation",
+        "description": "Switcher may no longer list this invitation. It may have expired or been withdrawn. Check the invitation and your decision carefully before sending a reply using the saved ID. To cancel, close this form.",
         "data": {
           "confirm_action": "I confirm this action"
         }
@@ -805,6 +833,13 @@
       "options": {
         "accept": "Accept",
         "decline": "Decline"
+      }
+    },
+    "inbox_action": {
+      "options": {
+        "status": "Check status",
+        "start": "Start watching",
+        "stop": "Stop watching"
       }
     },
     "operation": {

@@ -604,7 +604,7 @@ class SwitcherClient:
                 relation_id: bytes | None = None,
                 timeout: float = 15) -> dict:
         """Send one packet on the persistent connection and wait for its own reply
-        (matched by serial). Only retry device and invitation list reads. A lost
+        (matched by serial). Only retry device list reads. A lost
         connection during a write does not mean the write was not applied."""
         if self._listener is None or not self._listener.is_alive():
             if self.auth_error:
@@ -650,7 +650,7 @@ class SwitcherClient:
                 raise SwitcherApiError(f"timeout waiting for 0x{cmd:04x}") from None
             except OSError as err:
                 self.close(expected=s)
-                if cmd not in (0x1343, 0x1411):
+                if cmd != 0x1343:
                     raise SwitcherApiError(f"delivery of 0x{cmd:04x} is uncertain") from err
                 _LOGGER.debug("request 0x%04x failed (%s); reconnecting", cmd, err)
         raise SwitcherApiError(f"timeout waiting for 0x{cmd:04x}")

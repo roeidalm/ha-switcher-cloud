@@ -21,9 +21,7 @@ from .account import (
     Member,
     Rejected,
     StaleSelection,
-    invitations,
     members,
-    respond,
     revoke,
     share,
 )
@@ -44,6 +42,7 @@ class ManagementFlow(ReportSteps, OptionsFlow):
     """Keep transient user lists and invitations in memory during the flow only."""
 
     _offers: dict[str, Invitation]
+    _saved: set[str]
     _members: dict[str, Member]
     _selection: str
     _operation: str
@@ -92,15 +91,22 @@ class ManagementFlow(ReportSteps, OptionsFlow):
                 return self.async_abort(reason="stale")
             return await self.async_step_confirm()
         try:
-            offers, remaining = await self._job(invitations)
+            view = await self.config_entry.runtime_data.inbox.async_list()
+        except SwitcherAuthError:
+            self.config_entry.async_start_reauth(self.hass)
+            return self.async_abort(reason="account_failed")
         except (SwitcherApiError, OSError):
             return self.async_abort(reason="account_failed")
-        if not offers:
-            return self.async_abort(reason="partial" if remaining else "empty")
-        self._offers = {str(item.message_id): item for item in offers}
+        if not view.offers:
+            return self.async_abort(reason="partial" if view.remaining else "empty")
+        self._offers = {str(item.message_id): item for item in view.offers}
+        self._saved = view.saved
         return self.async_show_form(
             step_id="inbox",
-            description_placeholders={"remaining": str(remaining)},
+            description_placeholders={
+                "remaining": str(view.remaining),
+                "saved": ", ".join(f"#{key}" for key in sorted(view.saved)) or "—",
+            },
             data_schema=vol.Schema(
                 {
                     vol.Required("invitation"): vol.In(
@@ -192,9 +198,13 @@ class ManagementFlow(ReportSteps, OptionsFlow):
             step_id="guests", data_schema=vol.Schema({vol.Required("guest"): vol.In(choices)})
         )
 
+    async def async_step_confirm_saved(self, user_input=None) -> ConfigFlowResult:
+        return await self.async_step_confirm(user_input)
+
     async def async_step_confirm(self, user_input=None) -> ConfigFlowResult:
         """Only display server text in a selector label, never as Markdown."""
         op = self._operation
+        saved = op in ("accept", "decline") and self._selection in self._saved
         if user_input is None:
             if op in ("accept", "decline"):
                 label = self._offers[self._selection].label
@@ -204,7 +214,7 @@ class ManagementFlow(ReportSteps, OptionsFlow):
                 guest = self._members[self._selection]
                 label = f"{self._device_name} → {guest.account} (#{guest.uid})"
             return self.async_show_form(
-                step_id="confirm",
+                step_id="confirm_saved" if saved else "confirm",
                 data_schema=vol.Schema(
                     {
                         vol.Required("confirm_action"): vol.In({op: f"{op.upper()} · {label}"}),
@@ -215,7 +225,12 @@ class ManagementFlow(ReportSteps, OptionsFlow):
             return self.async_abort(reason="stale")
         try:
             if op in ("accept", "decline"):
-                await self._job(respond, self._offers[self._selection], accept=op == "accept")
+                if self.config_entry.state is not ConfigEntryState.LOADED:
+                    raise StaleSelection
+                await self.config_entry.runtime_data.inbox.async_respond(
+                    self._selection, selected=self._offers[self._selection],
+                    accept=op == "accept", allow_saved=saved,
+                )
             elif op == "invite":
                 await self._job(share, self._device_id, self._recipient)
             elif op == "revoke":
@@ -224,6 +239,10 @@ class ManagementFlow(ReportSteps, OptionsFlow):
                 return self.async_abort(reason="stale")
         except StaleSelection:
             return self.async_abort(reason="stale")
+        except SwitcherAuthError:
+            if op in ("accept", "decline"):
+                self.config_entry.async_start_reauth(self.hass)
+            return self.async_abort(reason="account_failed")
         except Rejected as err:
             return self.async_abort(
                 reason="rejected", description_placeholders={"code": str(err.code)}

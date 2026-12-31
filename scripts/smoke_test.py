@@ -45,11 +45,18 @@ async def run(directory: str) -> None:
         fid = start["flow_id"]
         login = await flow.async_configure(fid, {"next_step_id": "login"})
         assert login["step_id"] == "login"
-        from custom_components.switcher_cloud.account import Invitation
+        from custom_components.switcher_cloud.account import INBOX_HEADER, MESSAGE
         from custom_components.switcher_cloud.api import SwitcherClient
         from custom_components.switcher_cloud.devices import PANEL_LINES, PRODUCTS
+        from custom_components.switcher_cloud.inbox import inbox_store
 
-        offers = [Invitation(123, "Share", "A shared home", 0, 55)]
+        page = INBOX_HEADER.pack(1, 0) + MESSAGE.pack(
+            123, 108, 0, 0, 55, b"Share", 2, 1, 0, 0, 0, 0, b"", 0, 13
+        ) + b"A shared home"
+
+        def simulate_login(client):
+            client.uid = 11
+            return {}
         fleet = {}
         for did, product in enumerate(PRODUCTS, 100):
             status = bytearray(65 if product in PANEL_LINES else 32)
@@ -76,9 +83,9 @@ async def run(directory: str) -> None:
                 return_value={"uid": 11},
             ),
             patch.object(SwitcherClient, "start_listener"),
-            patch.object(SwitcherClient, "poll", return_value={}) as poll,
-            patch("custom_components.switcher_cloud.options.invitations", return_value=(offers, 0)),
-            patch("custom_components.switcher_cloud.options.respond") as respond,
+            patch.object(SwitcherClient, "poll", autospec=True, side_effect=simulate_login) as poll,
+            patch("custom_components.switcher_cloud.inbox.fetch_page", return_value=page) as read,
+            patch("custom_components.switcher_cloud.inbox.send_decision") as respond,
         ):
             result = await flow.async_configure(
                 fid, {"email": "test@example.invalid", "password": "unused"}
@@ -87,14 +94,23 @@ async def run(directory: str) -> None:
             entry = result["result"]
             print("Entry", entry.state)
             assert entry.state.value == "loaded"
+            inbox_cache = entry.runtime_data.inbox
+            assert (await inbox_cache.async_watch("start"))["armed"]
+            await inbox_cache.async_list()
+            assert not inbox_cache.armed and not inbox_cache.status()["storage_failed"]
+            disk = await inbox_store(hass, entry.entry_id).async_load()
+            assert base64.b64decode(disk["frames"]["first_share"]["body"]) == page
+            assert "123" in disk["offers"]
+            read.return_value = INBOX_HEADER.pack(0, 0)
             opt = hass.config_entries.options
             opts = await opt.async_init(entry.entry_id)
             fid = opts["flow_id"]
             inbox = await opt.async_configure(fid, {"next_step_id": "inbox"})
             assert inbox["step_id"] == "inbox"
             confirm = await opt.async_configure(fid, {"invitation": "123", "decision": "accept"})
-            assert confirm["step_id"] == "confirm"
+            assert confirm["step_id"] == "confirm_saved"
             respond.assert_not_called()
+            poll.side_effect = None
             poll.return_value = fleet
             await opt.async_configure(fid, {"confirm_action": "accept"})
             respond.assert_called_once()

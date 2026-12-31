@@ -12,11 +12,16 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.switcher_cloud.account import Invitation
+from custom_components.switcher_cloud.account import INBOX_HEADER, MESSAGE, Invitation
 from custom_components.switcher_cloud.api import SwitcherClient
 from custom_components.switcher_cloud.const import DOMAIN
 
 OFFER = Invitation(21, "Home", "דוד המים", 1000, 10)
+TEXT = OFFER.content.encode()
+PAGE = INBOX_HEADER.pack(1, 0) + MESSAGE.pack(
+    21, 108, 0, 0, 10, b"Home", 2, 0, 0, 1000, 0, 0, b"", 0, len(TEXT)
+) + TEXT
+EMPTY = INBOX_HEADER.pack(0, 0)
 LOGIN = {"email": "example@invalid.test", "password": "unused123"}
 
 
@@ -48,6 +53,14 @@ async def test_signup(hass):
     flow.async_abort(fid)
 
 
+_real_init = SwitcherClient.__init__
+
+
+def _init_fake(self, *args, **kwargs):
+    _real_init(self, *args, **kwargs)
+    self.uid = 11
+
+
 @pytest.fixture
 async def empty_account(hass):
     entry = MockConfigEntry(
@@ -57,6 +70,7 @@ async def empty_account(hass):
     with (
         patch.object(SwitcherClient, "poll", return_value={}),
         patch.object(SwitcherClient, "start_listener"),
+        patch.object(SwitcherClient, "__init__", _init_fake),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -70,8 +84,8 @@ async def test_no_device_needed_for_invite(hass, empty_account):
     first = await opts.async_init(empty_account.entry_id)
     fid = first["flow_id"]
     with (
-        patch("custom_components.switcher_cloud.options.invitations", return_value=([OFFER], 0)),
-        patch("custom_components.switcher_cloud.options.respond") as respond,
+        patch("custom_components.switcher_cloud.inbox.fetch_page", return_value=PAGE),
+        patch("custom_components.switcher_cloud.inbox.send_decision") as respond,
     ):
         inbox = await opts.async_configure(fid, {"next_step_id": "inbox"})
         assert inbox["step_id"] == "inbox"
@@ -87,8 +101,8 @@ async def test_no_device_needed_for_invite(hass, empty_account):
 async def test_invitation_services(hass, empty_account):
     params = {"config_entry_id": empty_account.entry_id}
     with (
-        patch("custom_components.switcher_cloud.management.invitations", return_value=([OFFER], 0)),
-        patch("custom_components.switcher_cloud.management.respond") as respond,
+        patch("custom_components.switcher_cloud.inbox.fetch_page", return_value=PAGE),
+        patch("custom_components.switcher_cloud.inbox.send_decision") as respond,
     ):
         result = await hass.services.async_call(
             DOMAIN, "list_invitations", params, blocking=True, return_response=True
@@ -178,3 +192,50 @@ async def test_report_flow_no_cloud(hass, empty_account, report, expected):
         saved = await opts.async_configure(fid, {})
         assert saved["type"] == FlowResultType.CREATE_ENTRY
         assert not empty_account.options
+
+async def test_saved_invitation_needs_explicit_review(hass, empty_account):
+    params = {"config_entry_id": empty_account.entry_id}
+
+    async def watch(action):
+        return await hass.services.async_call(
+            DOMAIN, "watch_invitations", {**params, "action": action},
+            blocking=True, return_response=True,
+        )
+
+    with (
+        patch("custom_components.switcher_cloud.inbox.fetch_page", return_value=PAGE) as read,
+        patch("custom_components.switcher_cloud.inbox.send_decision") as write,
+    ):
+        assert (await watch("start"))["armed"]
+        assert (await watch("status"))["armed"]
+        read.assert_not_called()
+        result = await hass.services.async_call(
+            DOMAIN, "list_invitations", params, blocking=True, return_response=True
+        )
+        assert result["invitations"][0]["saved_only"] is False
+        state = await watch("status")
+        assert not state["armed"] and state["saved_count"] == 1
+        assert "body" not in str(state) and OFFER.content not in str(state)
+        read.return_value = EMPTY
+        cached = await hass.services.async_call(
+            DOMAIN, "list_invitations", {**params, "cached_only": True},
+            blocking=True, return_response=True,
+        )
+        assert cached["invitations"][0]["saved_only"] is True
+        read.assert_called_once()
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN, "respond_to_invitation",
+                {**params, "decision": "accept", "message_id": "21"}, blocking=True,
+            )
+        opts = hass.config_entries.options
+        fid = (await opts.async_init(empty_account.entry_id))["flow_id"]
+        inbox = await opts.async_configure(fid, {"next_step_id": "inbox"})
+        assert inbox["description_placeholders"]["saved"] == "#21"
+        review = await opts.async_configure(fid, {"invitation": "21", "decision": "accept"})
+        assert review["step_id"] == "confirm_saved"
+        write.assert_not_called()
+        result = await opts.async_configure(fid, {"confirm_action": "accept"})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        write.assert_called_once_with(empty_account.runtime_data.client, OFFER, accept=True)
+        assert (await watch("stop"))["saved_count"] == 0

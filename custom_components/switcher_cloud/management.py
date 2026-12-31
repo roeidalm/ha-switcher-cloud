@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from functools import partial
-
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
@@ -11,7 +9,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
 
-from .account import StaleSelection, invitations, respond
+from .account import StaleSelection
 from .api import SwitcherApiError, SwitcherAuthError
 from .const import DOMAIN
 from .coordinator import SwitcherCloudCoordinator
@@ -33,8 +31,10 @@ def register_invitations(hass: HomeAssistant) -> None:
     async def handle(call: ServiceCall) -> dict:
         co = coordinator_for(hass, call.data["config_entry_id"])
         try:
-            offers, remaining = await hass.async_add_executor_job(invitations, co.client)
+            if call.service == "watch_invitations":
+                return await co.inbox.async_watch(call.data["action"])
             if call.service == "list_invitations":
+                view = await co.inbox.async_list(cached_only=call.data["cached_only"])
                 return {
                     "invitations": [
                         {
@@ -42,19 +42,16 @@ def register_invitations(hass: HomeAssistant) -> None:
                             "title": item.title,
                             "content": item.content,
                             "created": item.created,
+                            "saved_only": str(item.message_id) in view.saved,
                         }
-                        for item in offers
+                        for item in view.offers
                     ],
-                    "remaining_messages": remaining,
+                    "remaining_messages": view.remaining,
                 }
-            match = next(
-                (offer for offer in offers if str(offer.message_id) == call.data["message_id"]),
-                None,
-            )
-            if not match:
-                raise StaleSelection
-            await hass.async_add_executor_job(
-                partial(respond, co.client, match, accept=call.data["decision"] == "accept")
+            await co.inbox.async_respond(
+                call.data["message_id"],
+                accept=call.data["decision"] == "accept",
+                allow_saved=call.data["allow_saved"],
             )
         except StaleSelection as exc:
             raise ServiceValidationError(
@@ -74,7 +71,20 @@ def register_invitations(hass: HomeAssistant) -> None:
 
     entry = {vol.Required("config_entry_id"): cv.string}
     async_register_admin_service(
-        hass, DOMAIN, "list_invitations", handle, vol.Schema(entry), SupportsResponse.ONLY
+        hass,
+        DOMAIN,
+        "watch_invitations",
+        handle,
+        vol.Schema({**entry, vol.Required("action"): vol.In(["status", "start", "stop"])}),
+        SupportsResponse.ONLY,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        "list_invitations",
+        handle,
+        vol.Schema({**entry, vol.Optional("cached_only", default=False): cv.boolean}),
+        SupportsResponse.ONLY,
     )
     async_register_admin_service(
         hass,
@@ -85,6 +95,7 @@ def register_invitations(hass: HomeAssistant) -> None:
             {
                 **entry,
                 vol.Required("message_id"): vol.All(cv.string, vol.Match(r"^[1-9][0-9]{0,9}$")),
+                vol.Optional("allow_saved", default=False): cv.boolean,
                 vol.Required("decision"): vol.In(["accept", "decline"]),
             }
         ),
