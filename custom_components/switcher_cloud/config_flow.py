@@ -16,10 +16,18 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .account import Rejected, register_account, valid_nickname, valid_password
+from .account import (
+    Rejected,
+    register_account,
+    request_reset_code,
+    reset_password,
+    valid_email,
+    valid_nickname,
+    valid_password,
+)
 from .api import SwitcherApiError, SwitcherAuthError, SwitcherClient
 from .const import CONF_ACCOUNT, DOMAIN
-from .options import ManagementFlow, valid_email
+from .options import ManagementFlow
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,7 +85,79 @@ class SwitcherCloudConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input=None) -> ConfigFlowResult:
         if user_input is not None:
             return await self.async_step_login(user_input)
-        return self.async_show_menu(step_id="user", menu_options=["login", "register"])
+        return self.async_show_menu(step_id="user", menu_options=["login", "register", "reset"])
+
+    async def async_step_reset(self, user_input=None) -> ConfigFlowResult:
+        """The code goes to the account owner. No password is stored in this flow."""
+        errors = {}
+        if user_input is not None:
+            account = user_input[CONF_EMAIL].strip()
+            if not valid_email(account):
+                errors[CONF_EMAIL] = "invalid_email"
+            elif user_input.get("send_code") is not True:
+                errors["send_code"] = "reset_confirm"
+            else:
+                try:
+                    await self.hass.async_add_executor_job(request_reset_code, account)
+                except Rejected as exc:
+                    return self.async_abort(
+                        reason="rejected", description_placeholders={"code": str(exc.code)}
+                    )
+                except (OSError, ValueError, SwitcherApiError):
+                    return self.async_abort(reason="code_uncertain")
+                self._reset_email = account
+                return await self.async_step_reset_finish()
+        return self.async_show_form(
+            step_id="reset",
+            errors=errors,
+            data_schema=vol.Schema({
+                vol.Required(CONF_EMAIL): TextSelector(TextSelectorConfig(type=TextSelectorType.EMAIL)),
+                vol.Required("send_code", default=False): bool,
+            }),
+            last_step=False,
+        )
+
+    async def async_step_reset_finish(self, user_input=None) -> ConfigFlowResult:
+        """Require the six-digit code and a repeated password before submitting."""
+        errors = {}
+        if user_input is not None:
+            code, password = user_input["code"], user_input[CONF_PASSWORD]
+            if not (len(code) == 6 and code.isascii() and code.isdecimal()):
+                errors["code"] = "reset_code"
+            elif not valid_password(password):
+                errors[CONF_PASSWORD] = "password_length"
+            elif password != user_input["repeat_password"]:
+                errors["repeat_password"] = "reset_mismatch"
+            elif user_input.get("confirm") is not True:
+                errors["confirm"] = "reset_confirm"
+            else:
+                try:
+                    await self.hass.async_add_executor_job(
+                        reset_password, self._reset_email, code, password
+                    )
+                except Rejected as exc:
+                    return self.async_abort(
+                        reason="rejected", description_placeholders={"code": str(exc.code)}
+                    )
+                except (OSError, ValueError, SwitcherApiError):
+                    return self.async_abort(reason="reset_uncertain")
+                return self.async_abort(reason="password_reset")
+        secret = TextSelector(
+            TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="new-password")
+        )
+        return self.async_show_form(
+            step_id="reset_finish",
+            errors=errors,
+            data_schema=vol.Schema({
+                vol.Required("code"): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="one-time-code")
+                ),
+                vol.Required(CONF_PASSWORD): secret,
+                vol.Required("repeat_password"): secret,
+                vol.Required("confirm", default=False): bool,
+            }),
+            last_step=True,
+        )
 
     async def async_step_register(self, user_input=None) -> ConfigFlowResult:
         errors = {}

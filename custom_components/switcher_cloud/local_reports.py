@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left
+from collections import deque
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from itertools import chain
@@ -105,7 +106,9 @@ def _monthly_estimates(
     return months
 
 
-def _days(states: Sequence[State], start: datetime, stop: datetime) -> list[dict]:
+def _days(
+    states: Sequence[State], start: datetime, stop: datetime, *, detail: bool = False
+) -> list[dict]:
     """Preserve partial and missing local days, including DST transitions."""
     days = []
     first = 0
@@ -118,9 +121,52 @@ def _days(states: Sequence[State], start: datetime, stop: datetime) -> list[dict
             "date": day.isoformat(),
             "kwh": segment["estimated_kwh"],
             "missing_seconds": segment["missing_seconds"],
+            **({"drawing_seconds": segment["drawing_seconds"]} if detail else {}),
         })
         first, start = last, end
     return days
+
+
+def _actor(state: State) -> dict:
+    """Reveal only the kind of initiator when HA has retained reliable context."""
+    context = getattr(state, "context", None)
+    return {"actor": "ha_user"} if getattr(context, "user_id", None) else {}
+
+
+def _runs(states: Sequence[State], start: datetime, stop: datetime) -> dict:
+    """Measure known ON intervals. Only observed OFF→ON→OFF is a completed run."""
+    cursor, previous, opened = start, None, None
+    observed = elapsed = 0.0
+    runs: deque[dict] = deque(maxlen=90)
+    count = 0
+    for state in chain(states, (None,)):
+        boundary = stop if state is None else min(stop, max(cursor, state.last_updated))
+        seconds = (boundary - cursor).total_seconds()
+        if previous in ("on", "off"):
+            observed += seconds
+            if previous == "on":
+                elapsed += seconds
+        if state is None or boundary == stop:
+            break
+        cursor = boundary
+        if state.state == "on" and previous == "off" and state.last_updated >= start:
+            opened = boundary
+        elif state.state != "on":
+            if state.state == "off" and opened is not None and boundary > opened:
+                count += 1
+                runs.append({
+                    "start": dt_util.as_local(opened).isoformat(),
+                    "end": dt_util.as_local(boundary).isoformat(),
+                    "seconds": round((boundary - opened).total_seconds(), 3),
+                })
+            opened = None  # An unknown sample also breaks the chain of evidence.
+        previous = state.state
+    return {
+        "on_seconds": round(elapsed, 3) if observed else None,
+        "missing_seconds": round(max(0.0, (stop - start).total_seconds() - observed), 3),
+        "count": count,
+        "runs": list(reversed(runs)),
+    }
 
 
 def _records(states: Sequence[State], page: int, size: int) -> dict:
@@ -135,7 +181,10 @@ def _records(states: Sequence[State], page: int, size: int) -> dict:
                 row[key] = value
         if row != previous:
             previous = row
-            changes.append({"changed_at": dt_util.as_local(state.last_updated).isoformat(), **row})
+            changes.append({
+                "changed_at": dt_util.as_local(state.last_updated).isoformat(),
+                **row, **_actor(state),
+            })
     changes.reverse()
     records = changes[(page - 1) * size : page * size]
     return {"page": page, "page_full": len(records) == size, "records": records}
@@ -150,27 +199,53 @@ def _read(
     page_size: int,
     monthly: bool,
     daily: bool = False,
+    relay: str | None = None,
+    runs: bool = False,
 ) -> dict:
     """Import the optional Recorder component and process samples in its executor."""
     from homeassistant.components.recorder.history import get_significant_states
 
     cost = "tariff_ils_per_kwh" in data
-    states = get_significant_states(
+    grouped = get_significant_states(
         hass,
         start,
         stop,
-        [entity_id],
-        include_start_time_state=cost,
+        [entity_id, relay] if relay else [entity_id],
+        include_start_time_state=cost or runs,
         significant_changes_only=False,
-    ).get(entity_id, [])
-    if monthly:
-        return {"months": _monthly_estimates(states, start, stop, data["tariff_ils_per_kwh"])}
+    )
+    states = grouped.get(entity_id, [])
     if cost:
-        usage = _estimate(states, start, stop, data["tariff_ils_per_kwh"])
+        rate = data["tariff_ils_per_kwh"]
+        if monthly:
+            rows = _monthly_estimates(states, start, stop, rate)
+            if not daily:
+                return {"months": rows}
+        usage = _estimate(states, start, stop, rate)
         if daily:
-            usage["days"] = _days(states, start, stop)
+            if monthly:
+                usage["days"] = [
+                    {"date": r["month"], "kwh": r["estimated_kwh"],
+                     "drawing_seconds": r["drawing_seconds"], "missing_seconds": r["missing_seconds"]}
+                    for r in rows
+                ]
+            else:
+                usage["days"] = _days(states, start, stop, detail=True)
+        elif relay:
+            activity = _runs(grouped.get(relay, []), start, stop)
+            usage.update(
+                on_seconds=activity["on_seconds"], state_missing_seconds=activity["missing_seconds"]
+            )
         return usage
-    return _records(states, data["page"], page_size)
+    if not runs:
+        return _records(states, data["page"], page_size)
+    # Recorder can insert an initial boundary sample. It is a baseline,
+    # not evidence of a transition at the start of the selected period.
+    first = 1 if states and states[0].last_updated <= start else 0
+    result = _records(states[first:], data["page"], page_size)
+    if states and entity_id.startswith(("switch.", "light.")):
+        result["activity"] = _runs(states, start, stop)
+    return result
 
 
 async def local_report(
@@ -183,12 +258,22 @@ async def local_report(
     *,
     monthly: bool,
     daily: bool = False,
+    runs: bool = False,
 ) -> dict:
     """Use only local samples from the selected, registered Switcher entity."""
     entity_id = _entity(hass, co, data, "tariff_ils_per_kwh" in data)
     if "recorder" not in hass.config.components:
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key="history_recorder")
+    relay = None
+    if not (daily or monthly) and "tariff_ils_per_kwh" in data:
+        try:
+            control = _entity(hass, co, data, False)
+        except ServiceValidationError:
+            pass
+        else:
+            if control.startswith(("light.", "switch.")):
+                relay = control
     result = await get_instance(hass).async_add_executor_job(
-        _read, hass, entity_id, start, stop, data, page_size, monthly, daily
+        _read, hass, entity_id, start, stop, data, page_size, monthly, daily, relay, runs
     )
     return {"entity_id": entity_id, "scope": "entity", **result}

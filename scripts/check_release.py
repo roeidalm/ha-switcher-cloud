@@ -21,6 +21,8 @@ assert (folder / "LICENSE").read_bytes() == (root / "LICENSE").read_bytes()
 files = subprocess.check_output(
     ["git", "ls-files", "-z", "custom_components/"], cwd=root
 ).decode().rstrip("\0").split("\0")
+untracked = {str(p.relative_to(root)) for p in folder.glob("*.py")} - set(files)
+assert not untracked, f"Untracked integration modules: {sorted(untracked)}"
 for filename in files:
     path = root / filename
     assert path.is_relative_to(folder) and path.is_file() and not path.is_symlink(), filename

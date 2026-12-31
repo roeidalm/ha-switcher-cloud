@@ -77,6 +77,7 @@ SCHEMA = vol.Schema(
         vol.Required("did"): vol.All(_integer, vol.Range(min=1, max=0xFFFFFFFF)),
         vol.Optional("line_no", default=0): vol.All(_integer, vol.Range(min=0, max=255)),
         vol.Required("action"): vol.In(ACTIONS),
+        vol.Optional("transport", default="cloud"): vol.In(("cloud", "local")),
         vol.Optional("timer_id"): vol.All(_integer, vol.Range(min=0, max=255)),
         vol.Optional("start"): vol.All(str, _timestamp),
         vol.Optional("end"): vol.All(str, _timestamp),
@@ -284,7 +285,7 @@ def _updated(st: dict, data: Mapping[str, Any], old: _Timer | None) -> _Timer:
     timer = replace(old, **changes)
     if timer.enabled and (not timer.period or "start" in data) and timer.start <= time.time():
         raise _invalid()
-    if boiler and ("start" in data or "end" in data):
+    if boiler and (timer.enabled or "start" in data or "end" in data):
         duration = timer.end - timer.start
         if not 60 <= duration < 86400 or duration > (st.get("auto_shutdown_s") or 86400):
             raise _invalid()
@@ -301,7 +302,8 @@ def _body(client: SwitcherClient, st: dict, family: Family, op: int, args: bytes
     return struct.pack("<II32sBH", st["did_int"], client.uid, block, op, len(args)) + args
 
 
-async def _manage(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dict:
+async def _manage(co: SwitcherCloudCoordinator, data: Mapping[str, Any], *,
+                  reviewed: dict | None = None) -> dict:
     line = data["line_no"]
     key = str(data["did"]) + (f"_L{line}" if line else "")
     st = co.require_device(key)
@@ -317,6 +319,10 @@ async def _manage(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dict
         raise _invalid()
     if action != "list" and not data["confirm"]:
         raise _invalid("schedule_confirm")
+    if data.get("transport") == "local":
+        if reviewed is not None:
+            data = {**data, "_reviewed": reviewed}
+        return await co.lan.schedules(key, st, data)
     client, did = co.client, st["did_int"]
 
     def read() -> list[_Timer]:
@@ -326,7 +332,11 @@ async def _manage(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dict
     timers = await co.hass.async_add_executor_job(read)
     if action == "list":
         return {"schedules": [timer.public() for timer in timers]}
+    if action == "create" and len(timers) >= 8:
+        raise _invalid("schedule_full")
     old = next((timer for timer in timers if timer.timer_id == data.get("timer_id")), None)
+    if reviewed is not None and (old is None or old.public() != reviewed):
+        raise _invalid("stale")
     if action != "create" and old is None:
         raise _invalid("stale")
     if old and action == "delete":
@@ -338,9 +348,12 @@ async def _manage(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dict
     current = co.require_device(key)
     if any(
         current.get(k) != st.get(k)
-        for k in ("family", "line_type", "device_pwd", "did_int", "remote_id")
+        for k in ("family", "line_type", "device_pwd", "did_int", "remote_id", "device_type", "owner", "dmac")
     ):
         raise _invalid("stale")
+    if expected and expected.enabled and (current.get("boiler") or family == Family.BATH_HEATER):
+        if expected.end - expected.start > (current.get("auto_shutdown_s") or 86400):
+            raise _invalid()
     body = _body(client, current, family, OPCODES[family][ACTIONS.index(action)], args)
     if family is Family.PLUG:
         # createS201HeaderWithDataLen emits 02 32 on this path.
@@ -374,6 +387,7 @@ async def _manage(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dict
 def register_schedules(hass: HomeAssistant) -> None:
     """Serialize each device's read/modify/read sequence."""
     locks: dict[tuple[str, int], asyncio.Lock] = {}
+    hass.data[f"{DOMAIN}_schedule_locks"] = locks
 
     async def handle(call: ServiceCall) -> dict:
         entry_id = call.data["config_entry_id"]

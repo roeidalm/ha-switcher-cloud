@@ -21,7 +21,10 @@ from .account import StaleSelection, checked_request
 from .api import SwitcherApiError, SwitcherAuthError, SwitcherClient
 from .const import DOMAIN
 from .coordinator import SwitcherCloudCoordinator
-from .devices import LIGHT_LINE, Family, _head, body_read_params, body_write_params, classify_line
+from .devices import (
+    CURTAIN_LINE, LIGHT_LINE, Family, _head, body_plug_auto_shutdown,
+    body_read_params, body_write_params, classify_line,
+)
 from .management import coordinator_for
 
 INDICATORS = {Family.MIX: 0x0C09, Family.CURTAIN: 0x0C15, Family.BATH_HEATER: 0x0C17}
@@ -66,7 +69,27 @@ DEVICE = {
     vol.Optional("line_no", default=0): vol.All(_integer, vol.Range(min=0, max=4)),
 }
 SCHEMAS = {
-    "rename_device": vol.Schema({**DEVICE, vol.Required("name"): vol.All(str, _name)}),
+    "plug_auto_off": vol.Schema({
+        **ENTRY, vol.Required("did"): ID,
+        vol.Optional("minutes"): vol.All(_integer, vol.Any(0, vol.Range(min=61, max=1439))),
+        vol.Optional("confirm", default=False): bool,
+        vol.Optional("confirm_disable", default=False): bool,
+    }),
+    "mounting_direction": vol.Schema({
+        **ENTRY, vol.Required("did"): ID,
+        vol.Optional("direction"): vol.All(_integer, vol.Range(min=1, max=4)),
+        vol.Optional("confirm", default=False): bool,
+    }),
+    "shutter_setup": vol.Schema({
+        **DEVICE, vol.Optional("action", default="status"):
+            vol.In(("status", "automatic", "manual", "calibrate")),
+        vol.Optional("confirm", default=False): bool,
+        vol.Optional("present_and_clear", default=False): bool,
+    }),
+    "rename_device": vol.Schema({
+        **DEVICE, vol.Required("name"): vol.All(str, _name),
+        vol.Optional("transport", default="cloud"): vol.In(("local", "cloud")),
+    }),
     "device_indicators": vol.Schema(
         {**DEVICE, vol.Optional("wifi_led"): bool, vol.Optional("night_backlight"): bool}
     ),
@@ -175,6 +198,80 @@ async def _settings(co: SwitcherCloudCoordinator, service: str, data: Mapping[st
             raise StaleSelection
         return fresh
 
+    if service in ("plug_auto_off", "mounting_direction"):
+        plug = service == "plug_auto_off"
+        if st["device_type"] != ("01A8" if plug else "0317") or line:
+            raise _invalid("settings_target")
+        field, source = ("minutes", "autoclosing") if plug else ("direction", "mounting_direction")
+        current = st.get(source)
+        if type(current) is not int or (
+            (plug and (current % 60 or not 0 <= current <= 108000))
+            or (not plug and current not in range(1, 5))
+        ):
+            raise _invalid("settings_target")
+        if field in data:
+            if not data["confirm"]:
+                raise _invalid("settings_confirm")
+            value = data[field]
+            if plug and not value and not data["confirm_disable"]:
+                raise _invalid("settings_confirm")
+            # The iOS socket picker sends 0x1a5e0 for the unlimited choice.
+            # Never use this value for a boiler or a heater.
+            desired = (value * 60 or 108000) if plug else value
+            if desired != current:
+                if not plug and st.get("control_mode") == "local":
+                    raise _invalid("lan_failed")
+                pwd = st["device_pwd"]
+                if not 0 < len(pwd.encode()) <= 32:
+                    raise _invalid("settings_target")
+                body = (body_plug_auto_shutdown(did, client.uid, pwd, desired) if plug else
+                        struct.pack("<II32sBHB", did, client.uid, pwd.encode(), 5, 1, desired))
+                await co.async_single_setting(str(did), st, body, source, desired)
+                if recheck().get(source) != desired:
+                    raise SwitcherApiError("Unconfirmed device setting")
+                current = desired
+        if plug:
+            return {"seconds": current, "app_unlimited": current == 108000}
+        return {"direction": current}
+
+    if service == "shutter_setup":
+        if st["family"] != Family.CURTAIN and not (
+            st["family"] == Family.MIX and st["line_type"] == CURTAIN_LINE
+        ):
+            raise _invalid("settings_target")
+        action = data["action"]
+        if action == "status":
+            return {key: st.get(key) for key in ("shutter_mode", "calibrated", "locked")}
+        if not data["confirm"] or not data["present_and_clear"]:
+            raise _invalid("settings_confirm")
+        if (
+            type(st.get("position")) is not int or not 0 <= st["position"] <= 100
+            or st.get("cloud_online") is False
+            or any(st.get(k) is not False for k in ("locked", "moving_up", "moving_down"))
+        ):
+            raise _invalid("settings_target")
+        if action == "automatic" and st.get("calibrated") is not True:
+            raise _invalid("settings_target")
+        calibration = action == "calibrate"
+        payload = bytes([line]) if line else b""
+        if not calibration:
+            payload += bytes([int(action == "manual")])
+        key = f"{did}_L{line}" if line else str(did)
+        block = client.pwd_block(st["device_pwd"])
+        body = bytes(_head(did, client.uid, block, 8 if calibration else 9, len(payload))) + payload
+        if calibration:
+            await co.async_begin_calibration(key, st, body)
+            # The acknowledgement only says that Switcher received the request.
+            return {"acknowledged": True, "completion_verified": False}
+        if st.get("shutter_mode") != action:
+            await co.async_control(
+                key, body, lambda row: row.get("shutter_mode") == action, relation_did=did,
+                setup_state=st,
+            )
+            if recheck().get("shutter_mode") != action:
+                raise SwitcherApiError("Unconfirmed curtain mode")
+        return {"shutter_mode": action}
+
     if service == "light_auto_off":
         if st["family"] != Family.MIX.value or st["line_type"] != LIGHT_LINE:
             raise _invalid("settings_target")
@@ -220,6 +317,8 @@ async def _settings(co: SwitcherCloudCoordinator, service: str, data: Mapping[st
 
     if service == "rename_device":
         name = data["name"]
+        if data.get("transport") == "local":
+            return await co.lan.rename(str(did), st, name)
         if name != st["name"]:
             await co.hass.async_add_executor_job(_rename, client, st, name)
             for delay in VERIFY_DELAYS:

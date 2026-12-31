@@ -122,6 +122,15 @@ def can_write(st: dict, op: str, args: dict) -> bool:
             and args.keys() == {"seconds"} and type(seconds) is int
             and seconds % 60 == 0 and auto_shutdown_valid(family, seconds)
         )
+    if op == "plug_auto_off":
+        # The Power Plug's unlimited setting exceeds the library's range.
+        seconds = args.get("seconds")
+        return (
+            family is Family.PLUG and code.upper() == "01A8"
+            and st.get("owner") is True and not st.get("boiler")
+            and args.keys() == {"seconds"} and type(seconds) is int
+            and seconds % 60 == 0 and 61 * 60 <= seconds <= 1439 * 60
+        )
     if op == "breeze":
         return family is Family.AIRCON and _breeze_supported(st, args)
     if family is Family.CURTAIN or (family is Family.MIX and st["line_type"] == CURTAIN_LINE):
@@ -265,7 +274,7 @@ async def write(api: SwitcherApi | SL04Client, st: dict, op: str, args: dict) ->
         response = await api.control_device(
             Command.ON if args["on"] else Command.OFF, minutes=args["seconds"] // 60
         )
-    elif op == "shutdown":
+    elif op in ("shutdown", "plug_auto_off"):
         response = await api.set_auto_shutdown(timedelta(seconds=args["seconds"]))
     elif op == "position":
         response = await api.set_position(args["position"], index=_index(st))

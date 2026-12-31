@@ -25,7 +25,7 @@ from .account import (
     send_decision,
 )
 from .api import SwitcherApiError, SwitcherAuthError, SwitcherClient
-from .const import DOMAIN
+from .const import CONF_DEVICE_EVENTS, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 TTL = 7 * 24 * 3600
@@ -109,6 +109,10 @@ class Inbox:
     def armed(self) -> bool:
         return not self._closed and self.data.get("until", 0) > time.time()
 
+    @property
+    def receive_events(self) -> bool:
+        return not self._closed and getattr(self.entry, "options", {}).get(CONF_DEVICE_EVENTS) is True
+
     def _check_account(self, *, cached_only: bool = False) -> None:
         if (
             cached_only
@@ -158,7 +162,7 @@ class Inbox:
 
     @callback
     def _schedule(self, delay: float) -> None:
-        if not self.armed:
+        if not (self.armed or self.receive_events):
             self._push_pending = False
         elif self._push_pending and self._cancel and delay == POLL:
             # Saving an older in-flight page must not postpone a newer signal.
@@ -168,7 +172,8 @@ class Inbox:
             self._cancel = None
         if self._closed:
             return
-        if self.armed or any(self.data.get(k) for k in ("offers", "frames", "blocked")):
+        if (self.armed or self._push_pending
+                or any(self.data.get(k) for k in ("offers", "frames", "blocked", "events"))):
             self._cancel = async_call_later(self.hass, delay, self._tick)
 
     @callback
@@ -178,11 +183,11 @@ class Inbox:
             return
         self._last_push = int(time.time())
         now = self.hass.loop.time()
-        if self.armed and now >= self._next_push:
+        if (self.armed or self.receive_events) and now >= self._next_push:
             self._next_push = now + 5
             self._push_pending = True
             self._schedule(1)
-        elif self.armed and not self._push_pending:
+        elif (self.armed or self.receive_events) and not self._push_pending:
             # Another signal arrived after the previous read, within the burst.
             # Read once more at the end of the debounce interval.
             self._push_pending = True
@@ -191,13 +196,14 @@ class Inbox:
 
     async def _tick(self, _now: datetime) -> None:
         self._cancel = None
+        signal = self._push_pending
         self._push_pending = False
         if self._closed:
             return
         previously_failed = self._failed
         try:
             async with self.lock:
-                if self.armed:
+                if self.armed or (signal and self.receive_events):
                     await self._refresh()
                 elif not self._closed:
                     await self._prune()
@@ -240,6 +246,10 @@ class Inbox:
                 if item["until"] <= now:
                     del records[key]
                     dirty = True
+        for key, until in list(self.data.get("events", {}).items()):
+            if until <= now:
+                del self.data["events"][key]
+                dirty = True
         if dirty or self._save_failed:
             await self._save()
 
@@ -330,6 +340,7 @@ class Inbox:
         frames = self.data["frames"]
         offers, blocked = self.data["offers"], self.data["blocked"]
         dirty = frames.pop("pending", None) is not None
+        alerts = []
         for row in rows:
             item = row.offer
             key = str(item.message_id)
@@ -345,6 +356,21 @@ class Inbox:
                     read.categories[key] = "expired"
                 else:
                     read.categories[key] = "pending"
+            if self.receive_events and read is not None and not expired and not row.is_share:
+                from .notifications import EVENTS
+
+                if row.kind in EVENTS and key not in self.data.get("events", {}):
+                    seen = self.data.setdefault("events", {})
+                    seen[key] = now + TTL
+                    while len(seen) > 1024:
+                        del seen[next(iter(seen))]
+                    dirty = True
+                    # The reference is not proven to identify a particular device.
+                    # Keep message text, UID, and access details off the event bus.
+                    alerts.append({
+                        "config_entry_id": self.entry.entry_id, "event": EVENTS[row.kind],
+                        "message_id": key, "created": item.created,
+                    })
             if not row.actionable or expired:
                 if old or (row.is_share and key not in blocked):
                     offers.pop(key, None)
@@ -394,6 +420,9 @@ class Inbox:
                 del blocked[victim]
             await self._save()
             self._schedule(POLL)
+        if self.receive_events and not self._save_failed:
+            for alert in alerts:
+                self.hass.bus.async_fire(f"{DOMAIN}_device_event", alert)
         return remaining
 
     def _view(self, live: set[str], remaining: int) -> InboxView:

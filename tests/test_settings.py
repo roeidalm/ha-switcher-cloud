@@ -17,7 +17,12 @@ from custom_components.switcher_cloud import settings
 from custom_components.switcher_cloud.api import SwitcherAuthError, SwitcherClient
 from custom_components.switcher_cloud.const import DOMAIN
 from custom_components.switcher_cloud.coordinator import SwitcherCloudCoordinator
-from custom_components.switcher_cloud.devices import PANEL_LINES, PRODUCTS, classify_line
+from custom_components.switcher_cloud.devices import (
+    PANEL_LINES,
+    PRODUCTS,
+    classify_line,
+    parse_curtain,
+)
 
 PANEL = {"did": 100, "line_no": 2}
 PAIR = {**PANEL, "linked_did": 200, "linked_line_no": 1}
@@ -446,3 +451,104 @@ async def test_breeze_unknown_workstatus_unsupported_target_and_no_readback(hass
     with pytest.raises(HomeAssistantError):
         await call(hass, "breeze_display_unit", did=600, unit="fahrenheit")
     co.async_write_breeze_params.assert_awaited_once()
+
+
+@pytest.mark.parametrize("minutes,seconds", [(61, 3660), (1439, 86340), (0, 108000)])
+async def test_plug_auto_off_only_targets_owned_socket(hass, co, minutes, seconds):
+    co.data["701"] = row = {**device(701, "01A8"), "autoclosing": 7200}
+    co.data["703"] = {**device(703, "0317"), "autoclosing": 7200}
+
+    async def send(key, state, body, field, desired):
+        assert key == "701" and state["owner"] and desired == seconds
+        assert body[40:] == struct.pack("<BHI", 4, 4, seconds)
+        state[field] = desired
+
+    co.async_single_setting = AsyncMock(side_effect=send)
+    for did in [703, 400, 300]:
+        with pytest.raises(ServiceValidationError):
+            await call(hass, "plug_auto_off", did=did, minutes=minutes, confirm=True,
+                       confirm_disable=True)
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "plug_auto_off", did=701, minutes=minutes)
+    if not minutes:
+        with pytest.raises(ServiceValidationError):
+            await call(hass, "plug_auto_off", did=701, minutes=0, confirm=True)
+    co.async_single_setting.assert_not_called()
+    result = await call(hass, "plug_auto_off", did=701, minutes=minutes, confirm=True,
+                        confirm_disable=True)
+    assert result == {"seconds": seconds, "app_unlimited": not minutes}
+    assert row["autoclosing"] == seconds
+
+
+async def test_mounting_v4_only(hass, co):
+    co.data["704"] = {**device(704, "0317"), "mounting_direction": 1}
+
+    async def change(key, st, body, field, desired):
+        assert key == "704" and body[40:] == bytes([5, 1, 0, 4])
+        st[field] = desired
+
+    co.async_single_setting = AsyncMock(side_effect=change)
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "mounting_direction", did=400, direction=4, confirm=True)
+    assert await call(hass, "mounting_direction", did=704) == {"direction": 1}
+    co.async_single_setting.assert_not_called()
+    assert await call(hass, "mounting_direction", did=704, direction=4, confirm=True) == {
+        "direction": 4
+    }
+
+
+@pytest.mark.parametrize("did,line", [(100, 3), (500, 0)])
+async def test_shutter_setup_requires_explicit_clearance(hass, co, did, line):
+    key = "100_L3" if line else "500"
+    row = co.data[key]
+    row.update(position=10, locked=False, moving_up=False, moving_down=False, calibrated=True,
+               shutter_mode="automatic")
+    co.async_begin_calibration = AsyncMock()
+    co.async_control = AsyncMock()
+    args = {"did": did, "line_no": line, "action": "calibrate", "confirm": True}
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "shutter_setup", **args)
+    row["locked"] = True
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "shutter_setup", **args, present_and_clear=True)
+    co.async_begin_calibration.assert_not_called()
+    row["locked"] = False
+    result = await call(hass, "shutter_setup", **args, present_and_clear=True)
+    assert result["completion_verified"] is False
+    assert co.async_begin_calibration.await_args.args[2][40:] == (
+        bytes([8, 1, 0, 3]) if line else bytes([8, 0, 0])
+    )
+    args["action"] = "manual"
+
+    async def change(device_key, body, *a, **kw):
+        assert device_key == key
+        assert body[40:] == (bytes([9, 2, 0, 3, 1]) if line else bytes([9, 1, 0, 1]))
+        row["shutter_mode"] = "manual"
+
+    co.async_control.side_effect = change
+    assert (await call(hass, "shutter_setup", **args, present_and_clear=True))["shutter_mode"] == "manual"
+
+
+@pytest.mark.parametrize(
+    "position,lock,up,down,cloud_online",
+    [
+        (101, 0, 0, 0, True),
+        (30, 255, 0, 0, True),
+        (30, 0, 2, 0, True),
+        (30, 0, 0, 2, True),
+        (30, 0, 1, 1, True),
+        (30, 0, 0, 0, False),
+    ],
+)
+async def test_calibration_requires_known_rest_state_and_online_cloud(
+    hass, co, position, lock, up, down, cloud_online
+):
+    status = parse_curtain(bytes([80, position, lock, up, down, 1, 0, 0, 0]))
+    co.data["500"].update(status.as_dict(), cloud_online=cloud_online, control_mode="prefer_local")
+    co.async_begin_calibration = AsyncMock()
+    with pytest.raises(ServiceValidationError) as error:
+        await call(hass, "shutter_setup", did=500, action="calibrate", confirm=True,
+                   present_and_clear=True)
+    assert error.value.translation_key == "settings_target"
+    co.async_begin_calibration.assert_not_awaited()
+    co.client.send_control.assert_not_called()

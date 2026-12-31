@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from functools import partial
 from typing import Any
 
@@ -23,25 +22,20 @@ from .account import (
     StaleSelection,
     members,
     revoke,
-    share,
+    share_many,
+    valid_email,
 )
 from .account_ui import AccountSteps, local_time
 from .api import SwitcherApiError, SwitcherAuthError
 from .const import CONF_HTTP_REPORTS, CONF_TARIFF
+from .event_ui import EventSteps
 from .inbox import RelatedDecision, SavedOnly
 from .lan_ui import LanSteps
 from .reports_ui import ReportSteps, _number
+from .schedule_ui import ScheduleSteps
 
 
-def valid_email(value: str) -> bool:
-    return (
-        bool(re.fullmatch(r"[^@\s\x00]+@[^@\s\x00]+\.[^@\s\x00]+", value))
-        and len(value.encode()) <= 32
-        and len(value.encode("gb18030")) <= 32
-    )
-
-
-class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
+class ManagementFlow(AccountSteps, EventSteps, LanSteps, ReportSteps, ScheduleSteps, OptionsFlow):
     """Keep transient user lists and invitations in memory during the flow only."""
 
     _offers: dict[str, Invitation]
@@ -55,6 +49,8 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
     _operation: str
     _recipient: str
     _device_id: int
+    _invite_ids: tuple[int, ...]
+    _access_uid: int
     _device_name: str
     _targets: dict[str, str]
 
@@ -63,7 +59,10 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
             return self.async_abort(reason="unavailable")
         return self.async_show_menu(
             step_id="init",
-            menu_options=["inventory", "lan", "inbox", "inbox_status", "browse", "sharing", "reports"],
+            menu_options=[
+                "inventory", "lan", "inbox", "inbox_status", "browse", "sharing", "leave_shared",
+                "nickname", "schedule_devices", "event_options", "reports",
+            ],
         )
 
     async def async_step_reports(self, user_input=None) -> ConfigFlowResult:
@@ -91,6 +90,8 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
         if self.config_entry.state is not ConfigEntryState.LOADED:
             raise StaleSelection
         co = self.config_entry.runtime_data
+        if not self._access_uid or co.client.uid != self._access_uid:
+            raise StaleSelection
         try:
             return await self.hass.async_add_executor_job(
                 partial(method, co.client, *args, **kwargs)
@@ -166,9 +167,12 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
                 return await self.async_step_invite()
             if self._operation == "revoke":
                 return await self.async_step_guests()
+            if self._operation == "roster":
+                return await self.async_step_roster()
             return self.async_abort(reason="stale")
 
         co = self.config_entry.runtime_data
+        self._access_uid = co.client.uid
         self._targets = {
             str(st["did_int"]): f"{st.get('name') or 'Switcher'} (#{st['did_int']})"
             for st in (co.data or {}).values()
@@ -183,7 +187,7 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
                     vol.Required("device"): vol.In(self._targets),
                     vol.Required("operation"): SelectSelector(
                         SelectSelectorConfig(
-                            options=["invite", "revoke"], translation_key="operation"
+                            options=["roster", "invite", "revoke"], translation_key="operation"
                         )
                     ),
                 }
@@ -192,21 +196,34 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
 
     async def async_step_invite(self, user_input=None) -> ConfigFlowResult:
         errors = {}
+        others = {k: v for k, v in self._targets.items() if k != str(self._device_id)}
         if user_input is not None:
             self._recipient = user_input["email"].strip()
+            additional = user_input.get("additional", [])
+            if (
+                len(additional) > 254 or len(set(additional)) != len(additional)
+                or any(k not in others for k in additional)
+            ):
+                return self.async_abort(reason="stale")
             if valid_email(self._recipient):
+                self._invite_ids = (self._device_id, *(int(k) for k in additional))
+                self._device_name = ", ".join(self._targets[str(d)] for d in self._invite_ids)
                 return await self.async_step_confirm()
             errors["email"] = "invalid_email"
+        fields: dict[Any, Any] = {
+            vol.Required("email"): TextSelector(TextSelectorConfig(type=TextSelectorType.EMAIL))
+        }
+        if others:
+            fields[vol.Optional("additional")] = SelectSelector(
+                SelectSelectorConfig(
+                    options=[{"value": k, "label": v} for k, v in others.items()], multiple=True,
+                )
+            )
         return self.async_show_form(
             step_id="invite",
             errors=errors,
-            data_schema=vol.Schema(
-                {
-                    vol.Required("email"): TextSelector(
-                        TextSelectorConfig(type=TextSelectorType.EMAIL)
-                    )
-                }
-            ),
+            description_placeholders={"did": str(self._device_id)},
+            data_schema=vol.Schema(fields),
         )
 
     async def async_step_guests(self, user_input=None) -> ConfigFlowResult:
@@ -288,7 +305,7 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
                     reviewed_related=frozenset(recent),
                 )
             elif op == "invite":
-                await self._job(share, self._device_id, self._recipient)
+                await self._job(share_many, self._invite_ids, self._recipient)
             elif op == "revoke":
                 await self._job(revoke, self._device_id, self._members[self._selection])
             else:
@@ -308,6 +325,8 @@ class ManagementFlow(AccountSteps, LanSteps, ReportSteps, OptionsFlow):
                 self.config_entry.async_start_reauth(self.hass)
             return self.async_abort(reason="account_failed")
         except Rejected as err:
+            if op == "invite" and err.code == 5:
+                return self.async_abort(reason="invite_unregistered")
             return self.async_abort(
                 reason="rejected", description_placeholders={"code": str(err.code)}
             )

@@ -198,3 +198,7 @@ def register_groups(hass: HomeAssistant) -> None:
     async_register_admin_service(
         hass, DOMAIN, "manage_groups", handle, SCHEMA, SupportsResponse.OPTIONAL
     )
+
+    from .group_control import register_group_control
+
+    register_group_control(hass, locks)

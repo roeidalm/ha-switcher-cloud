@@ -13,6 +13,14 @@ In Home Assistant, open **Developer tools → Actions**. Choose a Switcher Cloud
 
 The account action `switcher_cloud.monthly_report_email` reads the monthly electricity report preference using just the account. To change future delivery, supply `enabled: true` or `enabled: false` with `confirm: true`. Switcher must offer this setting on the account. The action leaves other notifications unchanged and does not request an immediate report.
 
+## Model-specific settings in 1.5
+
+* **mounting_direction** applies only to V4 (0317). Omit `direction` to inspect the current value. A confirmed change uses one of the four app choices, numbered 1–4. The integration checks the result in the cloud inventory.
+* **plug_auto_off** applies only to Power Plug (01A8). Omit `minutes` to inspect the reported seconds. With `confirm: true`, use 61–1439 minutes for a finite limit. Zero requires a second `confirm_disable: true` and cloud access. This sends the app's special 108000-second value. The response labels this `app_unlimited`. Actual firmware behavior is unverified. This setting is unavailable for water heaters.
+* **shutter_setup** supports standalone Runner shutters and shutter channels on S11/S12. Start with `action: status`. The cloud actions `manual`, `automatic` and `calibrate` require `confirm: true` and `present_and_clear: true`. Calibration can move the shutter. Only proceed while present, with a clear path and a stationary, unlocked shutter. Automatic mode requires a calibrated position. A calibration response means the request was acknowledged. Verify completion separately.
+
+The iOS setting handlers at `0x100037a60` through `0x100037d48` select V4 directions. The plug picker converts minutes to seconds at `0x1002075dc` through `0x100207624`. Shutter handlers at `0x100301bfc`, `0x10030216c`, `0x10010ec3c` and `0x10010f1ac` distinguish manual and automatic modes and the panel channel. Offline tests simulate acknowledgments and readback. No hardware operation was performed to validate these settings.
+
 ## Linking two lights
 
 1. Choose `action: list` to see existing connections and their `link_id` values.

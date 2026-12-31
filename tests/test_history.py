@@ -16,7 +16,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
-from custom_components.switcher_cloud import history, local_reports
+from custom_components.switcher_cloud import history, local_reports, reports_ui
 from custom_components.switcher_cloud.api import SwitcherApiError, SwitcherAuthError
 from custom_components.switcher_cloud.const import DOMAIN
 from custom_components.switcher_cloud.devices import PANEL_LINES, PRODUCTS
@@ -430,3 +430,30 @@ async def test_recorder_cost_reads_units_and_intervals(recorder_mock, hass, acco
     assert result["estimated_cost_ils"] == 0.9
     assert result["drawing_seconds"] == 3600
     account.post.assert_not_called()
+
+
+def test_operation_sources_and_duration_are_fixed_labels_only():
+    result = history._record({
+        "OpenTime": 1700000000, "CloseTime": 1700005400,
+        "OpenNick": "Schedule", "CloseNick": "AutoShutdown", "OpeningSecond": 5400,
+        "OperationNick": "private@example.test",
+    })
+    assert result["open_source"] == "schedule"
+    assert result["close_source"] == "auto_shutdown"
+    assert "private" not in str(result)
+    he = reports_ui._record(result, he=True)
+    assert "תוכנית" in he and "כיבוי אוטומטי" in he and "01:30:00" in he
+    assert "Auto shutdown" in reports_ui._record(result)
+    assert "On 01:30:00" in reports_ui._cost({"cost_ils": 2.5, "opening_seconds": 5400})
+    assert "Timer" in reports_ui._record({
+        "operated_at": result["opened_at"], "operation_type": 3, "run_mode": 1,
+    })
+
+
+def test_ha_context_labels_exclude_the_user_identifier():
+    row = State("switch.boiler", "on", context=Context(user_id="private"))
+    result = local_reports._records([row], 1, 1)
+    assert "private" not in str(result)
+    assert result["records"][0]["actor"] == "ha_user"
+    assert "משתמש במערכת" in reports_ui._record(result["records"][0], he=True)
+    assert local_reports._actor(State("switch.boiler", "off")) == {}

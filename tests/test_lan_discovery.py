@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -156,4 +156,63 @@ async def test_cancel_stops_listener_and_propagates(instance, bridge, monkeypatc
 async def test_no_listener_during_shutdown(instance, bridge):
     instance.is_stopping = True
     assert await lan_discovery.discover(instance, STATE) is None
+    bridge.assert_not_called()
+
+
+def light_broadcast():
+    """Synthetic SL04 advertised by the same hardware as the account row."""
+    raw = bytearray(207)
+    raw[:4] = b"\xfe\xf0\xcf\x00"
+    raw[18:21] = bytes.fromhex(ENDPOINT["device_id"])
+    raw[40] = int(ENDPOINT["device_key"], 16)
+    raw[74:76] = bytes.fromhex("0f09")
+    raw[81:87] = bytes.fromhex(STATE["dmac"])
+    return bytes(raw)
+
+
+@pytest.mark.parametrize(
+    "issue", ["valid", "ambiguous", "mac", "model", "foreign", "truncated", "busy", "public"]
+)
+async def test_sl04_compatibility_uses_only_synthetic_broadcasts(
+    instance, bridge, monkeypatch, issue
+):
+    """Exercise the 6.8 path even when testing under 6.9."""
+    monkeypatch.setitem(lan_discovery.MODELS, "0F09", lan_discovery.SL04)
+    sockets = [MagicMock(), MagicMock()]
+    transports = []
+    if issue == "busy":
+        sockets[1].bind.side_effect = OSError
+    monkeypatch.setattr(lan_discovery, "socket", MagicMock(side_effect=sockets))
+    data = bytearray(light_broadcast())
+    if issue == "mac":
+        data[86] ^= 1
+    elif issue == "model":
+        data[75] = 4
+    elif issue == "foreign":
+        data[0] = 0
+    elif issue == "truncated":
+        del data[-1]
+
+    async def endpoint(factory, *, sock):
+        assert sock in sockets
+        protocol = factory()
+        host = "192.0.2.2" if issue == "public" else ENDPOINT["host"]
+        protocol.datagram_received(bytes(data), (host, 10003))
+        if issue == "ambiguous":
+            protocol.datagram_received(bytes(data), ("192.168.10.21", 10003))
+        transport = MagicMock()
+        transports.append(transport)
+        return transport, protocol
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "create_datagram_endpoint", endpoint)
+    result = await lan_discovery.discover(instance, {**STATE, "device_type": "0F09"})
+    assert result == (ENDPOINT if issue == "valid" else None)
+    assert len(transports) == (1 if issue == "busy" else 2)
+    for transport in transports:
+        transport.close.assert_called_once_with()
+        transport.sendto.assert_not_called()
+    for sock in sockets:
+        sock.sendto.assert_not_called()
+    if issue == "busy":
+        sockets[1].close.assert_called_once_with()
     bridge.assert_not_called()

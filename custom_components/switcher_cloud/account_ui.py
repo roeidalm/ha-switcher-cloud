@@ -7,10 +7,13 @@ from datetime import UTC, datetime
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState, ConfigFlowResult
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig
 from homeassistant.util import dt as dt_util
 
+from .account import members, valid_nickname
 from .api import SwitcherApiError
+from .const import DOMAIN
 from .devices import PRODUCTS, model_code
 from .firmware import display_version
 
@@ -45,6 +48,107 @@ def _device_lines(rows: list[dict]) -> str:
 
 class AccountSteps:
     """A status page never refreshes the device list or consumes an inbox page."""
+
+    async def async_step_roster(self, user_input=None) -> ConfigFlowResult:
+        if user_input is not None:
+            return await self.async_step_sharing()
+        try:
+            users = await self._job(members, self._device_id)
+        except (SwitcherApiError, OSError):
+            return self.async_abort(reason="account_failed")
+
+        def names(owner: bool) -> str:
+            # Remote names and addresses must not be interpreted as Markdown.
+            lines = []
+            for user in users:
+                if (user.role == 1) == owner:
+                    label = re.sub(r"[^\w .@+-]", " ", f"{user.nickname} {user.account}")
+                    lines.append(f"- `{label.strip()}` · #{user.uid}")
+            return "\n".join(lines) or "—"
+
+        return self.async_show_form(
+            step_id="roster",
+            description_placeholders={
+                "did": str(self._device_id), "owner": names(True), "others": names(False),
+            },
+            data_schema=vol.Schema({}),
+            last_step=False,
+        )
+
+    async def _account_action(self, service: str, **fields) -> ConfigFlowResult:
+        entry = self.config_entry
+        if (entry.state is not ConfigEntryState.LOADED or not self._access_uid
+                or entry.runtime_data.client.uid != self._access_uid):
+            return self.async_abort(reason="stale")
+        try:
+            result = await self.hass.services.async_call(
+                DOMAIN, service, {"config_entry_id": entry.entry_id, **fields},
+                blocking=True, return_response=True,
+            )
+        except HomeAssistantError as err:
+            return self.async_abort(
+                reason="stale" if err.translation_key == "account_selection" else "account_failed"
+            )
+        if service == "leave_shared_device" and result.get("removed") is not True:
+            return self.async_abort(reason="leave_unverified")
+        return self.async_create_entry(title="", data=dict(entry.options))
+
+    async def async_step_nickname(self, user_input=None) -> ConfigFlowResult:
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="unavailable")
+        errors = {}
+        if user_input is None:
+            self._access_uid = self.config_entry.runtime_data.client.uid
+        else:
+            name = user_input["nickname"].strip()
+            if not valid_nickname(name):
+                errors["nickname"] = "nickname"
+            elif user_input.get("confirm") is not True:
+                errors["confirm"] = "account_confirm"
+            else:
+                return await self._account_action("set_nickname", nickname=name, confirm=True)
+        return self.async_show_form(
+            step_id="nickname",
+            data_schema=vol.Schema({
+                vol.Required("nickname"): str, vol.Required("confirm", default=False): bool,
+            }),
+            errors=errors,
+        )
+
+    async def async_step_leave_shared(self, user_input=None) -> ConfigFlowResult:
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="unavailable")
+        co = self.config_entry.runtime_data
+        rows = list((co.data or {}).values())
+        targets = {
+            str(st["did_int"]): f"{st.get('name') or 'Switcher'} (#{st['did_int']})"
+            for st in rows if st.get("owner") is False
+        }
+        for st in rows:
+            if st.get("owner") is not False:
+                targets.pop(str(st["did_int"]), None)
+        if user_input is not None:
+            did = user_input["device"]
+            if did not in targets or targets[did] != self._leave_targets.get(did):
+                return self.async_abort(reason="stale")
+            if user_input.get("confirm") is True and user_input.get("confirm_did") == did:
+                return await self._account_action(
+                    "leave_shared_device", did=did, confirm_did=did, confirm=True,
+                )
+        else:
+            self._access_uid = co.client.uid
+            self._leave_targets = targets
+        if not targets:
+            return self.async_abort(reason="no_shared")
+        return self.async_show_form(
+            step_id="leave_shared",
+            errors={"base": "leave_confirm"} if user_input is not None else {},
+            data_schema=vol.Schema({
+                vol.Required("device"): vol.In(self._leave_targets),
+                vol.Required("confirm_did"): str,
+                vol.Required("confirm", default=False): bool,
+            }),
+        )
 
     async def async_step_inventory(self, user_input=None) -> ConfigFlowResult:
         if user_input is not None:

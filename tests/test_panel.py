@@ -237,7 +237,11 @@ async def test_report_from_in_memory_recorder(recorder_mock, hass, account, rate
         result = await panel.report(hass, account.entry_id, "42", 7)
     assert [item["state"] for item in result["records"]] == ["off", "on", "off"]
     assert "private" not in str(result)
+    assert result["activity"]["count"] == 1
+    assert result["activity"]["runs"][0]["seconds"] == 3600
+    assert result["activity"]["on_seconds"] == 3600
     usage = result["usage"]
+    assert usage["days"][-2]["drawing_seconds"] == 3600
     assert usage["estimated_kwh"] == 1.5
     assert usage["estimated_cost_ils"] == cost
     assert usage["drawing_seconds"] == 3600
@@ -364,3 +368,74 @@ async def test_conflicting_sidebar_path_is_never_removed(hass, monkeypatch):
         panel.remove_panel(hass, "a")
         register.assert_awaited_once()
         remove.assert_not_called()
+
+
+async def test_controls_need_the_right_registered_entity_and_current_state(hass, account):
+    row = account.runtime_data.data["42"]
+    row.update(timed=True, auto_shutdown_s=3600, on=True)
+    switch = register_entity(hass, account, "switch")
+
+    def item():
+        return panel.snapshot(hass)[0]["devices"][0]
+
+    assert "target" not in item()
+    hass.states.async_set(switch, "on")
+    registry = er.async_get(hass)
+    remaining = registry.async_get_or_create(
+        "sensor", DOMAIN, f"{DOMAIN}_42_time_remaining", config_entry=account
+    )
+    hass.states.async_set(remaining.entity_id, "00:17", {"seconds": 1020})
+    assert item()["target"] == {
+        "entity": switch, "binding": registry.async_get(switch).id,
+        "timer": 60, "time_remaining": 1020,
+    }
+    for changes in (
+        {"online": False}, {"did_int": 43}, {"device_type": "0000"},
+        {"device_pwd": ""}, {"family": "mix"}, {"on": None},
+    ):
+        with patch.dict(row, changes):
+            assert "target" not in item()
+    hass.states.async_set(switch, "unavailable")
+    assert "target" not in item()
+
+
+@pytest.mark.parametrize("params", [
+    {}, {"months": 100}, {"days": 7, "months": 3}, {"start_date": "2024-01-02"},
+    {"start_date": "2024-02-30", "end_date": "2024-05-01"},
+    {"start_date": "2024-02-12", "end_date": "2024-01-01"},
+    {"start_date": "2024-01-01", "end_date": "2025-01-01"},
+    {"start_date": "2001-01-01", "end_date": "9999-12-31"},
+])
+async def test_reject_invalid_ranges_before_read(hass, account, params):
+    with patch.object(panel, "local_report") as read, pytest.raises(ValueError):
+        await panel.report(hass, account.entry_id, "42", **params)
+    read.assert_not_called()
+
+
+async def test_calendar_comparison_and_custom_range(recorder_mock, hass, account):
+    register_entity(hass, account, "sensor")
+    now = dt_util.now().replace(month=1, day=1, hour=12)
+    with patch.object(panel.dt_util, "now", return_value=now):
+        result = await panel.report(hass, account.entry_id, "42", months=3)
+    assert [r["date"] for r in result["usage"]["days"]] == [
+        f"{now.year - 1}-11", f"{now.year - 1}-12", f"{now.year}-01",
+    ]
+    result = await panel.report(
+        hass, account.entry_id, "42", start_date="2024-02-28", end_date="2024-03-01"
+    )
+    assert [r["date"] for r in result["usage"]["days"]] == [
+        "2024-02-28", "2024-02-29", "2024-03-01",
+    ]
+
+
+def test_runs_require_observed_edges_and_do_not_join_across_gaps():
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    samples = [
+        reading(start + timedelta(minutes=i), state)
+        for i, state in enumerate(["on", "off", "on", "on", "off", "on", "unknown", "on", "off", "on"])
+    ]
+    result = local_reports._runs(samples, start, start + timedelta(minutes=10))
+    assert result["count"] == 1
+    assert result["runs"][0]["seconds"] == 120
+    assert result["on_seconds"] == 360
+    assert result["missing_seconds"] == 60

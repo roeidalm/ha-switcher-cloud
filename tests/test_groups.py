@@ -188,3 +188,66 @@ async def test_reauth(hass, account):
     with pytest.raises(HomeAssistantError):
         await call(hass, "list")
     account.config_entry.async_start_reauth.assert_called_once_with(hass)
+
+
+@pytest.mark.parametrize(
+    "case", ["ok", "drift", "mixed", "duplicate", "partial", "no_confirm", "unavailable", "unknown"]
+)
+async def test_reviewed_group_controls(hass, account, monkeypatch, case):
+    from homeassistant.helpers import entity_registry as er
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.switcher_cloud import group_control as ctrl
+
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    monkeypatch.setattr(ctrl, "coordinator_for", lambda *_: account)
+    rows = []
+    states = {}
+    members = []
+    sent = []
+
+    async def capture(call):
+        sent.append(call.data["entity_id"])
+        if case == "partial" and len(sent) == 2:
+            raise HomeAssistantError("simulated communication failure")
+
+    hass.services.async_register("switch", "turn_on", capture)
+    for did in (33, 34):
+        item = registry.async_get_or_create(
+            "switch", DOMAIN, f"{DOMAIN}_{did}_power", config_entry=entry
+        )
+        # A stale HA entity on the second member must block the whole group,
+        # even if the cached vendor rows still say both devices are online.
+        state = case if did == 34 and case in {"unavailable", "unknown"} else "off"
+        hass.states.async_set(item.entity_id, state)
+        rows.append({"DID": did, "LineNo": 0, "GroupID": 23, "DeviceType": "030B"})
+        states[str(did)] = {
+            "family": "plug", "device_type": "030B", "boiler": True,
+            "line_no": 0, "did_int": did, "online": True,
+        }
+        members.append({"did": did, "line_no": 0})
+    account.client.get_devices.return_value = rows
+    account.require_device.side_effect = states.__getitem__
+    if case == "drift":
+        rows.pop()
+    if case == "mixed":
+        states["34"]["boiler"] = False
+    if case == "duplicate":
+        members.append(members[0])
+    payload = {"group_id": 23, "members": members, "config_entry_id": entry.entry_id,
+               "command": "turn_on", "confirm": case != "no_confirm"}
+    task = hass.services.async_call(
+        DOMAIN, "control_group", payload, blocking=True, return_response=True
+    )
+    if case in ("ok", "partial"):
+        result = await task
+        assert len(sent) == 2 and len(set(sent)) == 2
+        assert [r["result"] for r in result["results"]] == [
+            "completed", "unconfirmed" if case == "partial" else "completed"
+        ]
+    else:
+        with pytest.raises(ServiceValidationError):
+            await task
+        assert not sent

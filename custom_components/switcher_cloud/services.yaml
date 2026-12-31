@@ -177,6 +177,14 @@ breeze_set_auto_off:
 
 manage_schedules:
   fields:
+    transport:
+      default: cloud
+      selector:
+        select:
+          translation_key: schedule_transport
+          options:
+            - cloud
+            - local
     config_entry_id:
       required: true
       selector:
@@ -428,6 +436,14 @@ get_monthly_costs:
 
 rename_device:
   fields:
+    transport:
+      default: cloud
+      selector:
+        select:
+          translation_key: schedule_transport
+          options:
+            - cloud
+            - local
     config_entry_id:
       required: true
       selector:
@@ -611,3 +627,245 @@ breeze_display_unit:
           options:
             - celsius
             - fahrenheit
+
+list_device_members:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text: null
+share_devices:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    devices:
+      required: true
+      selector:
+        object: null
+    email:
+      required: true
+      selector:
+        text: null
+    confirm:
+      required: true
+      selector:
+        boolean: null
+leave_shared_device:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      required: true
+      selector:
+        text: null
+    confirm_did:
+      required: true
+      selector:
+        text: null
+    confirm:
+      required: true
+      selector:
+        boolean: null
+set_nickname:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    nickname:
+      required: true
+      selector:
+        text: null
+    confirm:
+      required: true
+      selector:
+        boolean: null
+sort_groups:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    groups:
+      required: true
+      selector:
+        object: null
+    confirm:
+      required: true
+      selector:
+        boolean: null
+sort_devices:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    group_id:
+      required: true
+      selector:
+        text: null
+    devices:
+      required: true
+      selector:
+        object: null
+    confirm:
+      required: true
+      selector:
+        boolean: null
+
+breeze_profile:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    did:
+      selector:
+        text: null
+    query:
+      selector:
+        text: null
+    offset:
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 9999
+          mode: box
+    limit:
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 50
+          mode: box
+
+plug_auto_off:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: switcher_cloud
+      required: true
+    did:
+      selector:
+        text: null
+      required: true
+    minutes:
+      selector:
+        number:
+          min: 0
+          max: 1439
+          step: 1
+          mode: box
+    confirm:
+      selector:
+        boolean: null
+      default: false
+    confirm_disable:
+      selector:
+        boolean: null
+      default: false
+mounting_direction:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: switcher_cloud
+      required: true
+    did:
+      selector:
+        text: null
+      required: true
+    direction:
+      selector:
+        number:
+          min: 1
+          max: 4
+          step: 1
+          mode: box
+    confirm:
+      selector:
+        boolean: null
+      default: false
+shutter_setup:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: switcher_cloud
+      required: true
+    did:
+      selector:
+        text: null
+      required: true
+    line_no:
+      selector:
+        number:
+          min: 0
+          max: 4
+          step: 1
+          mode: box
+    action:
+      selector:
+        select:
+          translation_key: shutter_operation
+          options:
+          - status
+          - manual
+          - automatic
+          - calibrate
+      default: status
+    confirm:
+      selector:
+        boolean: null
+      default: false
+    present_and_clear:
+      selector:
+        boolean: null
+      default: false
+control_group:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: switcher_cloud
+      required: true
+    group_id:
+      selector:
+        text: null
+      required: true
+    command:
+      selector:
+        select:
+          translation_key: group_command
+          options:
+          - turn_on
+          - turn_off
+          - open
+          - close
+          - stop
+      required: true
+    members:
+      selector:
+        object: null
+      required: true
+    confirm:
+      selector:
+        boolean: null
+      required: true

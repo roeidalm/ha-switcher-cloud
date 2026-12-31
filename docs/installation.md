@@ -12,9 +12,9 @@ Under **Configure → My devices and permissions**, check the latest account sna
 
 For optional direct control, open **Configure → Local connection and cloud fallback**. Review the [LAN control matrix and pairing steps](lan.md). The default remains cloud only.
 
-## Read-only overview
+## Sidebar and controls
 
-Open **Switcher** in the HA sidebar as an administrator. The panel uses existing HA state and Recorder data. Choose a device or circuit and select today, seven days or 30 days. Select a column for its daily estimate and coverage. Hatched columns indicate missing data. Set an optional tariff under **Tariff and report privacy** to estimate cost. The browser calls only two admin-only HA WebSocket commands. Neither triggers a device request or an inbox fetch. [Desktop example](screenshots/overview-he.png) and [mobile example](screenshots/overview-mobile-he.png) use synthetic data.
+Open **Switcher** in the HA sidebar as an administrator. The panel uses existing HA state and Recorder data. Choose a device or circuit and select a daily or monthly range. Select a column for its daily estimate and coverage. Hatched columns indicate missing data. Set an optional tariff under **Tariff and report privacy** to estimate cost. Viewing the dashboard uses cached state and history. A separate confirmation is required to operate a device from this panel. [Panel controls and voice exposure](panel.md). [Desktop example](screenshots/overview-he.png) and [mobile example](screenshots/overview-mobile-he.png) use synthetic data.
 
 ## Watch for a new invitation
 
@@ -36,8 +36,10 @@ The device must already have internet access and belong to a Switcher account. T
 
 ## Coverage
 
-The integration maps 19 product identifiers in offline tests. Hardware, firmware and access rights vary. This beta has no guarantee of complete app or premium feature coverage. Wi-Fi provisioning, learning a new remote, calibration and firmware installation require separate support. A shared account cannot assume ownership rights.
+The integration maps 19 product identifiers in offline tests. Hardware, firmware and access rights vary. This beta has no guarantee of complete app or premium feature coverage. Wi-Fi provisioning, learning a new remote, factory reset and firmware installation require separate support. A shared account cannot assume ownership rights.
 
+- [Account actions and sharing](account-actions.md)
+- [App feature matrix in Hebrew](coverage.md)
 - [History and electricity reports](history.md)
 - [Firmware availability and limitations](firmware.md)
 - [Settings by model](settings.md)

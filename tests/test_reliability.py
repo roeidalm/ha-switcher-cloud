@@ -249,3 +249,32 @@ async def test_explicit_device_relation_matches_current_device(coord):
     with pytest.raises(HomeAssistantError):
         await coord.async_control("1", b"other", relation_did=2)
     coord.client.send_control.assert_called_once_with(b"command", 1)
+
+
+@pytest.mark.parametrize("family", ["on_wall", "plug", "bath_heater"])
+async def test_immediate_timer_limit_blocks_both_transports(coord, family):
+    coord.data["1"].update(family=family, auto_shutdown_s=4500, boiler=family != "bath_heater")
+    coord.lan.attempt = Mock()
+    with pytest.raises(ServiceValidationError) as exc:
+        await coord.async_set_switch("1", True, run_seconds=5400)
+    assert exc.value.translation_key == "timer_limit"
+    coord.lan.attempt.assert_not_called()
+    assert not coord.client.send_control.called and not coord.client.send_control_single.called
+    assert not coord.pending and not coord.run_hint
+
+
+async def test_calibration_rechecks_cloud_after_waiting_for_lock(coord):
+    before = {
+        **coord.data["1"], "device_type": "0C02", "family": "curtain", "owner": True,
+        "control_mode": "prefer_local", "cloud_online": True, "position": 30,
+        "locked": False, "moving_up": False, "moving_down": False,
+    }
+    coord.data["1"] = before
+    async with coord._command_locks.setdefault("1", asyncio.Lock()):
+        task = asyncio.create_task(coord.async_begin_calibration("1", before, b"test"))
+        await asyncio.sleep(0)
+        assert not task.done()
+        coord.data["1"] = {**before, "cloud_online": False}
+    with pytest.raises(ServiceValidationError):
+        await task
+    coord.client.send_control.assert_not_called()

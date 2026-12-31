@@ -195,6 +195,16 @@ def _record(row: dict) -> dict:
     ):
         if row.get(key) is not None:
             result[name] = _integer(row[key])
+    # The app uses these exact system labels in its nickname fields. Only
+    # return allowlisted source categories, never identities or arbitrary text.
+    categories = {"AutoShutdown": "auto_shutdown", "Schedule": "schedule", "Manual": "manual"}
+    for key, name in (
+        ("OpenNick", "open_source"), ("CloseNick", "close_source"),
+        ("OperationNick", "operation_source"),
+    ):
+        value = row.get(key)
+        if isinstance(value, str) and value in categories:
+            result[name] = categories[value]
     # OGEBreezeRecordModel encodes the last two controls as nibbles of byte 4.
     content = row.get("OperationContent")
     if isinstance(content, str) and re.fullmatch(r"[a-fA-F0-9]{8}", content):

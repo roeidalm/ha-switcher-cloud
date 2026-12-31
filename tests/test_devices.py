@@ -197,6 +197,8 @@ def test_panel_entities_and_unsupported_sensor(monkeypatch):
         await number.async_setup_entry(Mock(), entry, numbers.extend)
 
         co = entry.runtime_data
+        # The account poll adds the device credential separately from device_state.
+        co.data["42_L4"]["device_pwd"] = "synthetic"
         co.require_device.return_value = co.data["42_L4"]
         co._command_locks = {}
         co.run_hint = {}

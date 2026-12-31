@@ -292,6 +292,7 @@ async def test_failing_polls_on_a_live_session_drop_it(hass) -> None:
 
     class Kicked:
         login_rejected = None
+        auth_error = False
 
         def poll(self):
             raise SwitcherApiError("device list errcode=6")

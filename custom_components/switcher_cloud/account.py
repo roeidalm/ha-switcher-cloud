@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import socket
 import struct
 import time
@@ -20,11 +21,15 @@ from .api import (
 )
 
 REGISTER = 0x1101
+RESET_EMAIL = 0x1106
+RESET_PASSWORD = 0x1105
+REPORT_NICKNAME = 0x1202
 UNREAD = 0x1411
 RESPOND = 0x1403
 SHARE = 0x1301
 USERS = 0x1305
 REVOKE = 0x1302
+LEAVE = 0x1306
 
 # AppDelegate.showMsgInWindowWitModel presents the two-button dialog only for this type.
 SHARE_INVITE = 108
@@ -81,6 +86,14 @@ def valid_nickname(name: str) -> bool:
     )
 
 
+def valid_email(value: str) -> bool:
+    return (
+        bool(re.fullmatch(r"[^@\s\x00]+@[^@\s\x00]+\.[^@\s\x00]+", value))
+        and len(value.encode()) <= 32
+        and len(value.encode("gb18030")) <= 32
+    )
+
+
 def valid_password(password: str) -> bool:
     return (
         6 <= len(password.encode("utf-16-le")) // 2 <= 12
@@ -104,15 +117,34 @@ def _registration_body(account: str, password: str, name: str) -> bytes:
 
 def register_account(account: str, password: str, name: str) -> None:
     """Single pre-login transaction. Never retry registration on a lost reply."""
-    body = _registration_body(account, password, name)
-    client = SwitcherClient(account, password)
+    _prelogin(REGISTER, _registration_body(account, password, name))
+
+
+def request_reset_code(account: str) -> None:
+    """Request one verification message by email for the IL service."""
+    if not valid_email(account):
+        raise ValueError("Invalid email")
+    _prelogin(RESET_EMAIL, struct.pack("<BBH32s", 2, 2, 972, _field(account)))
+
+
+def reset_password(account: str, code: str, password: str) -> None:
+    """Submit the user's email code and replacement password exactly once."""
+    if not (valid_email(account) and re.fullmatch("[0-9]{6}", code) and valid_password(password)):
+        raise ValueError("Invalid reset fields")
+    body = struct.pack("<B32s32s6s", 2, account.encode(), password.encode(), code.encode())
+    _prelogin(RESET_PASSWORD, body)
+
+
+def _prelogin(command: int, body: bytes) -> None:
+    """One pre-login exchange. Do not retain the supplied credentials or retry."""
+    client = SwitcherClient("", "")
     try:
         client._sock = socket.create_connection((HOST, PORT), timeout=CONNECT_TIMEOUT)
-        serial = client._raw_send(REGISTER, body, version=b"\x02\x32", control=0x0100)
+        serial = client._raw_send(command, body, version=b"\x02\x32", control=0x0100)
         reply = parse_packet(client._recv_packet())
         if reply["serial"] != serial:
-            raise SwitcherApiError("Unexpected registration response")
-        _checked(reply, REGISTER)
+            raise SwitcherApiError("Unexpected account response")
+        _checked(reply, command)
     finally:
         client.close()
 
@@ -253,19 +285,49 @@ def send_decision(client: SwitcherClient, selected: Invitation, *, accept: bool)
     checked_request(client, RESPOND, payload)
 
 
-def _owned_device(client: SwitcherClient, did: int) -> None:
-    if not any(
-        str(d.get("DID")) == str(did) and str(d.get("UserType")) == "1"
-        for d in client.get_devices()
-    ):
+def _require_role(client: SwitcherClient, uid: int, dids: tuple[int, ...], role: int) -> None:
+    """A physical device must have the expected role on every listed circuit."""
+    if not 1 <= len(dids) <= 255 or any(type(d) is not int or not 0 < d <= 0xFFFFFFFF for d in dids):
+        raise StaleSelection
+    wanted = {str(did) for did in dids}
+    if len(wanted) != len(dids):
+        raise StaleSelection
+    seen = set()
+    for row in client.get_devices():
+        if not isinstance(row, dict):
+            raise StaleSelection
+        did = str(row.get("DID"))
+        if did in wanted:
+            if str(row.get("UserType")) != str(role):
+                raise StaleSelection
+            seen.add(did)
+    if seen != wanted or _uid(client) != uid:
         raise StaleSelection
 
 
 def share(client: SwitcherClient, did: int, email: str) -> None:
     """Issue one invitation for exactly one administrator-owned device."""
-    _owned_device(client, did)
-    payload = struct.pack("<IB32sBI", client.uid, 3, _field(email), 1, did)
+    share_many(client, (did,), email)
+
+
+def share_many(client: SwitcherClient, dids: tuple[int, ...], email: str) -> None:
+    """Send a single batch for a single recipient, after validating all devices."""
+    if not valid_email(email):
+        raise StaleSelection
+    uid = _uid(client)
+    _require_role(client, uid, dids, 1)
+    payload = struct.pack(f"<IB32sB{len(dids)}I", uid, 3, _field(email), len(dids), *dids)
     checked_request(client, SHARE, payload, encrypted=True, version=b"\x02\x32", control=0x0100)
+
+
+def set_nickname(client: SwitcherClient, nickname: str) -> None:
+    """Change only the signed-in user's display name (type 2, UTF-8)."""
+    _uid(client)
+    if not valid_nickname(nickname) or nickname != nickname.strip():
+        raise StaleSelection
+    name = nickname.encode()
+    payload = struct.pack("<BIH", 2, int(time.time()), len(name)) + name
+    checked_request(client, REPORT_NICKNAME, payload, encrypted=True, version=b"\x02\x32", control=0x0100)
 
 
 @dataclass(frozen=True)
@@ -277,16 +339,44 @@ class Member:
 
 
 def members(client: SwitcherClient, did: int) -> list[Member]:
-    _owned_device(client, did)
+    """Only the administrator may list all users in the HA interface."""
+    uid = _uid(client)
+    _require_role(client, uid, (did,), 1)
+    return _roster(client, uid, did)
+
+
+def _roster(client: SwitcherClient, uid: int, did: int) -> list[Member]:
     body = checked_request(
         client, USERS, struct.pack("<I", did), relation_id=struct.pack("<I2x", client.session)
     )
+    if _uid(client) != uid:
+        raise StaleSelection
     if not body or len(body) != 1 + body[0] * MEMBER.size:
         raise SwitcherApiError("Invalid user list")
-    return [
+    users = [
         Member(uid, _text(email), _text(name), role)
         for uid, email, name, role in MEMBER.iter_unpack(body[1:])
     ]
+    if len({user.uid for user in users}) != len(users):
+        raise StaleSelection
+    return users
+
+
+def leave_shared(client: SwitcherClient, did: int) -> None:
+    """Leave as a verified guest. No owner removal, recovery or reset path."""
+    uid = _uid(client)
+    _require_role(client, uid, (did,), 2)
+    users = _roster(client, uid, did)
+    owners = [user.uid for user in users if user.role == 1]
+    if (
+        len(owners) != 1 or not owners[0] or owners[0] == uid
+        or not any(user.uid == uid and user.role == 2 for user in users)
+    ):
+        raise StaleSelection
+    _require_role(client, uid, (did,), 2)
+    checked_request(
+        client, LEAVE, struct.pack("<IBI", uid, 1, did), relation_id=struct.pack("<I2x", did)
+    )
 
 
 def revoke(client: SwitcherClient, did: int, target: Member) -> None:

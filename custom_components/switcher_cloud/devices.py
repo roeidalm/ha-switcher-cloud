@@ -419,6 +419,9 @@ class State:
     moving_up: bool | None = None
     moving_down: bool | None = None
     locked: bool | None = None
+    calibrated: bool | None = None
+    shutter_mode: str | None = None
+    mounting_direction: int | None = None
     wifi: int | None = None
     rgb: tuple[int, int, int] | None = None   # light: 0..255 each
     white_pct: int | None = None              # light: W channel 0..100
@@ -524,7 +527,8 @@ def parse_plug(b: bytes, line_no: int = 0) -> State:
         return State(on=_u16(b, 0) == 1, power_raw=_u32(b, 2),
                      energy_kwh=round(_u64(b, 6) / 3_600_000 / 1000, 3),
                      lasttime=rem, remaining=rem, secs_on=_u32(b, 18),
-                     autoclosing=_u32(b, 22), isdelay=b[27])
+                     autoclosing=_u32(b, 22), isdelay=b[27],
+                     mounting_direction=b[26] if b[26] in (1, 2, 3, 4) else None)
     return State()
 
 
@@ -581,8 +585,12 @@ def parse_curtain(b: bytes, line_no: int = 0) -> State:
     if len(sd) < 6:
         return State(wifi=b[0])
     pos = sd[0]
-    return State(wifi=b[0], on=pos > 0, position=min(100, pos), locked=sd[1] == 1,
-                 moving_up=sd[2] == 1, moving_down=sd[3] == 1)
+    if pos > 100 or sd[1] not in (0, 1) or tuple(sd[2:4]) not in ((0, 0), (1, 0), (0, 1)):
+        return State(wifi=b[0])
+    return State(wifi=b[0], on=pos > 0, position=pos, locked=sd[1] == 1,
+                 moving_up=sd[2] == 1, moving_down=sd[3] == 1,
+                 calibrated=bool(sd[4]) if sd[4] in (0, 1) else None,
+                 shutter_mode={0: "automatic", 1: "manual"}.get(sd[5]))
 
 
 def parse_light(b: bytes) -> State:

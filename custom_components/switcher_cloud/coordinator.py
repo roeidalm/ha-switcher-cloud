@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 import contextlib
 import logging
 import time
@@ -213,11 +214,13 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
             raise SwitcherApiError("client is stopped")
         return await self.lan.refresh(account)
 
-    def require_device(self, did: str, *, curtain: bool = False) -> dict[str, Any]:
+    def require_device(self, did: str, *, curtain: bool = False,
+                       allow_restored: bool = False) -> dict[str, Any]:
         """Recheck access after waiting for any previous command on this device."""
         st = (self.data or {}).get(did)
         if (self._stopped or not self.last_update_success or not st
-                or not st.get("online", True) or not st.get("device_pwd")
+                or not st.get("online", True)
+                or (not st.get("device_pwd") and not (allow_restored and self.lan.restored(did, st)))
                 or st.get("family", "unknown") == Family.UNKNOWN.value):
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="device_unavailable")
         if curtain and not (
@@ -244,7 +247,7 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
         `run_seconds` > 0 = timed run (boost): the device turns itself off after
         that many seconds (S216/bath heater isdelay/delayTime; plug isdelay).
         `context` is the HA context of the calling service, see command_context."""
-        self.require_device(did)
+        self.require_device(did, allow_restored=True)
         key = (did, gang or 0)
         self._pending_commands[key] = token = object()
         self.pending[key] = on
@@ -265,12 +268,8 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
                 self.async_update_listeners()
 
     async def _set_switch(self, did: str, on: bool, gang: int | None, run_seconds: int) -> None:
-        st = self.require_device(did)
+        st = self.require_device(did, allow_restored=True)
         fam = Family(st.get("family", "unknown"))
-        pwd_plain = st.get("device_pwd") or ""
-        pwd = self.client.pwd_block(pwd_plain)
-        uid = self.client.uid
-        d = st["did_int"]
         secs = max(0, int(run_seconds)) if on else 0
         if secs and (
             not st.get("timed")
@@ -279,6 +278,16 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
         ):
             # A line-type-only plug command encodes auto-shutdown, not a timer.
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_timed")
+        limit = st.get("auto_shutdown_s") or st.get("autoclosing")
+        if (
+            (st.get("boiler") or fam is Family.BATH_HEATER)
+            and type(limit) is int and 0 < limit < secs
+        ):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="timer_limit",
+                translation_placeholders={"seconds": str(limit)},
+            )
+
         def local_confirm(before: dict, current: dict, started: float) -> bool:
             if current.get("on") is not on:
                 return False
@@ -293,6 +302,12 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
             did, st, "power", {"on": on, "seconds": secs}, local_confirm
         ):
             return
+        if not st.get("device_pwd"):
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="lan_failed")
+        pwd_plain = st["device_pwd"]
+        pwd = self.client.pwd_block(pwd_plain)
+        uid = self.client.uid
+        d = st["did_int"]
         single = None
         if fam is Family.ON_WALL:
             body = body_onwall(d, uid, pwd, on, isdelay=secs)
@@ -386,14 +401,52 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
                 self._raise_command_error(err)
         await self.async_request_refresh()
 
+    def _check_setup(self, key: str, before: dict, *, shutter=False, cloud=True) -> None:
+        st = self.require_device(key, curtain=shutter)
+        if st.get("owner") is not True or any(st.get(k) != before.get(k) for k in (
+            "did_int", "dmac", "device_type", "line_no", "line_type", "device_pwd",
+            "locked", "moving_up", "moving_down", "calibrated", "shutter_mode", "position",
+        )):
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="stale")
+        if cloud and (st.get("control_mode") == "local" or not self.lan.cloud_available
+                      or st.get("cloud_online") is False):
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="lan_failed")
+
+    async def async_single_setting(self, key, before, body, field, expected) -> None:
+        """Write once, then wait for an independent state update."""
+        async with self._command_locks.setdefault(key, asyncio.Lock()):
+            self._check_setup(key, before, cloud=False)
+            if before["device_type"] == "01A8" and field == "autoclosing":
+                if await self.lan.attempt(
+                    key, before, "plug_auto_off", {"seconds": expected},
+                    lambda _old, cur, _at: cur.get("autoclosing") == expected,
+                ):
+                    return
+            self._check_setup(key, before)
+            await self._send_and_confirm(
+                key, body, lambda row: row.get(field) == expected,
+                single_did=before["did_int"], single_version=b"\x02\x32",
+            )
+
+    async def async_begin_calibration(self, key, before, body) -> None:
+        """Do not block a subsequent emergency stop waiting for a full travel cycle."""
+        async with self._command_locks.setdefault(key, asyncio.Lock()):
+            self._check_setup(key, before, shutter=True)
+            await self.hass.async_add_executor_job(
+                self.client.send_control, body, before["did_int"]
+            )
+
     async def async_control(self, did: str, body: bytes,
                             done: Callable[[dict[str, Any]], bool] | None = None, *,
                             relation_did: int | None = None,
-                            local: tuple[str, dict] | None = None) -> None:
+                            local: tuple[str, dict] | None = None,
+                            setup_state: dict | None = None) -> None:
         """Generic control (covers, lights): send + confirm via `done(state)`."""
         before = self.require_device(did)
         async with self._command_locks.setdefault(did, asyncio.Lock()):
             st = self.require_device(did)
+            if setup_state is not None:
+                self._check_setup(did, setup_state, shutter=True)
             # The caller built the command using the pre-lock device row.
             for field in ("did_int", "family", "line_type", "device_pwd"):
                 if st.get(field) != before.get(field):
@@ -429,12 +482,14 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
     async def _send_and_confirm(self, did: str, body: bytes,
                                 done: Callable[[dict[str, Any]], bool] | None,
                                 single_did: int | None = None, *,
-                                relation_did: int | None = None) -> None:
+                                relation_did: int | None = None,
+                                single_version: bytes | None = None) -> None:
         self._push_events[did] = event = asyncio.Event()
         try:
             if single_did is not None:
                 await self.hass.async_add_executor_job(
-                    self.client.send_control_single, single_did, body)
+                    (self.client.send_control_single if single_version is None else
+                     partial(self.client.send_control_single, version=single_version)), single_did, body)
             elif relation_did is not None:
                 await self.hass.async_add_executor_job(self.client.send_control, body, relation_did)
             else:
@@ -535,10 +590,13 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
             self._login_issue(None)
             return data
         except SwitcherAuthError as err:
+            await self.lan.invalidate()
             raise ConfigEntryAuthFailed(str(err)) from err
         except Exception as err:
             self._failures += 1
             rejected = self.client.login_rejected
+            if rejected or self.client.auth_error:
+                await self.lan.invalidate()
             if rejected:
                 # The server is up and answering, it refuses the login. A reset
                 # would only cost another refused login; the client backs off
@@ -554,6 +612,9 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
                 await self.hass.async_add_executor_job(self.client.ensure_listener)
                 await self.hass.async_add_executor_job(self.client.drop_session)
             connection_lost = isinstance(err, (OSError, SwitcherConnectionError))
+            if (connection_lost and self.lan.bindings and self.lan.account is None
+                    and not self._stopped and not self.client.auth_error):
+                await self.lan.restore()
             if (
                 self.lan.bindings and connection_lost and self.lan.account
                 and not self._stopped and not self.client.auth_error

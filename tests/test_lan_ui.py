@@ -318,6 +318,29 @@ async def test_saved_route_and_discovery_are_exclusive_but_cloud_removes(hass, a
 
 
 @pytest.mark.parametrize(
+    "mode,enabled",
+    [("local", True), ("local", False), ("prefer_local", True)],
+)
+async def test_owner_restart_requires_saved_connection_and_explicit_local_opt_in(
+    hass, account, discover, mode, enabled
+):
+    account.runtime_data.data["12"] = {**GUEST, "owner": True}
+    await set_routes(hass, account, {"12": BINDING.copy()})
+    flow = hass.config_entries.options
+    fid = (await start(hass, account))["flow_id"]
+    review = await flow.async_configure(fid, {"device": "12", "mode": mode, "reuse": True})
+    assert fields(review)["cold_start"]["default"] is False
+    result = await flow.async_configure(fid, {"cold_start": enabled, "confirm": True})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    saved = account.options["lan"]["12"]
+    if mode == "local" and enabled:
+        assert len(saved["restart_id"]) == 32
+    else:
+        assert "restart_id" not in saved
+    discover.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
     "change",
     [
         {"host": "127.0.0.1"},

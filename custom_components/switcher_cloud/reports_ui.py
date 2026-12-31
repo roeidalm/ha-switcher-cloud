@@ -32,17 +32,55 @@ def _time(value: str) -> str:
     return datetime.fromisoformat(value).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _record(row: dict) -> str:
-    """Produce plain text using only typed fields. Exclude device and user labels."""
+_SOURCES = {
+    "app": ("App", "אפליקציה"),
+    "manual": ("Manual", "ידני"),
+    "schedule": ("Schedule", "תוכנית"),
+    "auto_shutdown": ("Auto shutdown", "כיבוי אוטומטי"),
+    "timer": ("Timer", "טיימר"),
+    "overload": ("Overload", "עומס יתר"),
+    "scene": ("Scene", "תרחיש"),
+    "linked": ("Linked device", "מכשיר מקושר"),
+    "ha_user": ("HA user", "משתמש במערכת"),
+    "remote": ("Remote", "שלט"),
+}
+_SWITCH_SOURCES = {
+    1: "manual", 2: "app", 3: "schedule", 4: "timer", 5: "overload",
+    6: "scene", 7: "linked", 8: "timer", 9: "timer", 10: "linked",
+}
+_BREEZE_SOURCES = {1: "remote", 3: "timer", 4: "schedule", 5: "manual"}
+
+
+def _duration(seconds: float) -> str:
+    hours, remainder = divmod(round(seconds), 3600)
+    minutes, sec = divmod(remainder, 60)
+    return f"{hours:02}:{minutes:02}:{sec:02}"
+
+
+def _record(row: dict, he: bool = False) -> str:
+    """Only fixed labels and measurements may reach the Markdown UI."""
     if "changed_at" in row:
         state = re.sub(r"[^a-zA-Z0-9 -]", " ", row["state"])[:32]
         line = f"{_time(row['changed_at'])} · {state}"
+        if row.get("actor") == "ha_user":
+            line += " · " + _SOURCES["ha_user"][he]
     else:
         values = []
-        for field, label in (("opened_at", "ON"), ("closed_at", "OFF"), ("operated_at", "")):
-            if field in row:
-                values.append(f"{_time(row[field])} {label}".strip())
+        for field, prefix, label in (
+            ("opened_at", "open", "ON"), ("closed_at", "close", "OFF"),
+            ("operated_at", "operation", ""),
+        ):
+            if field not in row:
+                continue
+            codes = _BREEZE_SOURCES if "run_mode" in row else _SWITCH_SOURCES
+            kind = row.get(f"{prefix}_source") or codes.get(row.get(f"{prefix}_type"))
+            value = f"{_time(row[field])} {label}".strip()
+            if kind in _SOURCES:
+                value += " · " + _SOURCES[kind][he]
+            values.append(value)
         line = " → ".join(values)
+        if "opening_seconds" in row:
+            line += " · " + _duration(row["opening_seconds"])
     for field, unit in (("current_position", "%"), ("open_percent", "%"), ("temperature", "°C")):
         if type(v := row.get(field)) in (int, float):
             line += f" · {v}{unit}"
@@ -53,19 +91,28 @@ def _amount(value: float | None, unit: str) -> str:
     return "—" if value is None else f"{value:.2f} {unit}"
 
 
-def _cost(row: dict) -> str:
+def _cost(row: dict, he: bool = False) -> str:
     if "cost_ils" in row:
-        return _amount(row["cost_ils"], "₪")
-    return " · ".join(
-        [
+        parts = [_amount(row["cost_ils"], "₪")]
+    else:
+        parts = [
             _amount(row["estimated_cost_ils"], "₪"),
             _amount(row["estimated_kwh"], "kWh"),
             _amount(row["missing_seconds"] / 3600, "h"),
         ]
-    )
+    for key, en, hebrew in (
+        ("opening_seconds", "On", "זמן הפעלה"),
+        ("on_seconds", "On", "זמן הפעלה"),
+        ("drawing_seconds", "Drawing power", "זמן צריכה"),
+        ("state_missing_seconds", "State gaps", "חסר מצב"),
+    ):
+        if key in row:
+            value = _duration(row[key]) if row[key] is not None else "—"
+            parts.append(f"{hebrew if he else en} {value}")
+    return " · ".join(parts)
 
 
-def _summary(service: str, result: dict) -> tuple[str, dict[str, str]]:
+def _summary(service: str, result: dict, he: bool = False) -> tuple[str, dict[str, str]]:
     """The UI localizes headings. All dates are in HA local time."""
     if service == "firmware_info":
         return "version", {
@@ -78,13 +125,13 @@ def _summary(service: str, result: dict) -> tuple[str, dict[str, str]]:
         }
     period = f"{result['start_date']} – {result['end_date']}"
     if service == "get_history":
-        rows = [_record(row) for row in result["records"]]
+        rows = [_record(row, he) for row in result["records"]]
         step = "events"
     else:
         rows = (
-            [f"{item['month']} · {_cost(item)}" for item in result["months"]]
+            [f"{item['month']} · {_cost(item, he)}" for item in result["months"]]
             if (service == "get_monthly_costs")
-            else [_cost(result)]
+            else [_cost(result, he)]
         )
         step = "estimate" if result["source"] == "home_assistant" else "charges"
     return step, {
@@ -173,7 +220,9 @@ class ReportSteps:
                 }:
                     reason = "report_failed"
                 return self.async_abort(reason=reason)
-            step, placeholders = _summary(self._service, result)
+            step, placeholders = _summary(
+                self._service, result, self.hass.config.language in ("he", "iw")
+            )
             return self.async_show_form(
                 step_id=step,
                 description_placeholders=placeholders,

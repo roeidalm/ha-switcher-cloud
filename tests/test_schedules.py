@@ -28,9 +28,9 @@ def reply(op, *rows):
     return struct.pack("<BBHB", op, 0, len(records) + 1, len(rows)) + records
 
 
-def heat(tid=1, enabled=1):
+def heat(tid=1, enabled=1, end=END):
     return struct.pack(
-        "<BB32sBBBIIII", tid, 0, b"Hot water", enabled, DAYS, 1, START, END, 100, 999
+        "<BB32sBBBIIII", tid, 0, b"Hot water", enabled, DAYS, 1, START, end, 100, 999
     )
 
 
@@ -297,3 +297,54 @@ def test_disallow_toggle_only_ac_schedule(monkeypatch):
     monkeypatch.setattr(sc, "get_remote", lambda remote_id: SimpleNamespace(on_off_type=True))
     with pytest.raises(ServiceValidationError):
         sc._ac_signal({"remote_id": "toggle"}, {"value": 1})
+
+
+async def test_ninth_schedule_refused_before_write(co):
+    co.client.read_control.return_value = reply(0x24, *(heat(i) for i in range(8)))
+    with pytest.raises(ServiceValidationError) as caught:
+        await sc._manage(co, {
+            "did": 12, "line_no": 0, "action": "create", "start": START, "end": END,
+            "confirm": True,
+        })
+    assert caught.value.translation_key == "schedule_full"
+    co.client.send_control.assert_not_called()
+
+
+async def test_editor_checks_reviewed_schedule_at_commit(co):
+    reviewed = sc._parse(Family.ON_WALL, reply(0x24, heat()))[0].public()
+    co.client.read_control.return_value = reply(0x24, heat(enabled=0))
+    with pytest.raises(ServiceValidationError) as caught:
+        await sc._manage(co, sc.SCHEMA({**BASE, "action": "delete", "timer_id": 1,
+                                        "confirm": True}), reviewed=reviewed)
+    assert caught.value.translation_key == "stale"
+    co.client.send_control.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "end,initial_limit,current_limit",
+    [(0, 7200, 7200), (END, 900, 900), (END, 7200, 900)],
+)
+async def test_reenable_weekly_heat_rechecks_unchanged_interval(
+    co, end, initial_limit, current_limit
+):
+    row = co.require_device.return_value
+    co.require_device.side_effect = [
+        {**row, "auto_shutdown_s": initial_limit},
+        {**row, "auto_shutdown_s": current_limit},
+    ]
+    co.client.read_control.return_value = reply(0x24, heat(enabled=0, end=end))
+    change = sc.SCHEMA({**BASE, "action": "update", "timer_id": 1, "enabled": True, "confirm": True})
+    with pytest.raises(ServiceValidationError) as error:
+        await sc._manage(co, change)
+    assert error.value.translation_key == "schedule_fields"
+    co.client.send_control.assert_not_called()
+    co.client.send_control_single.assert_not_called()
+
+
+async def test_disabling_over_limit_weekly_heat_is_still_allowed(co):
+    co.require_device.return_value["auto_shutdown_s"] = 900
+    co.client.read_control.side_effect = [reply(0x24, heat()), reply(0x24, heat(enabled=0))]
+    change = sc.SCHEMA({**BASE, "action": "update", "timer_id": 1, "enabled": False, "confirm": True})
+    result = await sc._manage(co, change)
+    assert result["verified"] and result["schedules"][0]["enabled"] is False
+    co.client.send_control.assert_called_once()

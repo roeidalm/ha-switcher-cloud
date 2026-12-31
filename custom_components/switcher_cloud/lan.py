@@ -6,17 +6,18 @@ import asyncio
 import logging
 import struct
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from aioswitcher.api import SwitcherApi
 from aioswitcher.device import DeviceType
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from . import lan_api
 from .api import SwitcherApiError, SwitcherClient
 from .const import DOMAIN
 from .devices import model_code
+from .lan_cache import OwnerCache
 from .lan_config import SL04, valid_config
 from .lan_sl04 import SL04Client
 
@@ -93,6 +94,23 @@ class LanRouter:
         self.account: dict[str, Row] | None = None
         self.cloud_available = True
         self._latest: dict[str, Row] = {}
+        self._owners = OwnerCache(coordinator)
+
+    async def invalidate(self) -> None:
+        """Forget a prior owner's eligibility on account rejection or unpairing."""
+        await self._owners.invalidate()
+
+    async def restore(self) -> None:
+        """Try an explicitly enrolled owner inventory only before the first poll."""
+        if self.account is not None or self.co.data is not None or self.co._stopped:
+            return
+        rows = await self._owners.restore(self.bindings)
+        if rows and self.account is None and not self.co._stopped:
+            self.account = rows
+            self.cloud_available = False
+
+    def restored(self, key: str, st: Row) -> bool:
+        return not self.cloud_available and self._owners.active(key, st, self.bindings)
 
     @property
     def bindings(self) -> dict[str, Row]:
@@ -101,10 +119,75 @@ class LanRouter:
     def _lock(self, st: Row) -> asyncio.Lock:
         return self._locks.setdefault(st["did_int"], asyncio.Lock())
 
+    async def schedules(self, key: str, st: Row, data: Mapping[str, Any]) -> dict:
+        """Schedule IDs are scoped to an explicitly selected local transport."""
+        # The schedule service imports the coordinator, which imports this module.
+        from .lan_schedules import manage
+
+        return await manage(self, key, st, data)
+
+    async def rename(self, key: str, row: Row, name: str) -> dict:
+        """Send one local rename and verify it against the refreshed owner inventory."""
+        st = dict(row)
+        model = lan_api.model_for(st)
+        binding = self.bindings.get(key)
+        # aioswitcher 6.8/6.9 pad names by character count, not UTF-8 byte count.
+        # Do not send a malformed frame or silently truncate non-ASCII names.
+        if (
+            st.get("owner") is not True or key != str(st["did_int"])
+            or model is None or model.protocol_type != 1
+            or not binding or not _bound(st, binding)
+            or not isinstance(name, str) or not name.isascii() or not name.isprintable()
+            or not 2 <= len(name) <= 32 or name != name.strip()
+        ):
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="settings_target")
+        cfg = dict(binding)
+
+        def check() -> Row:
+            current = self.co.require_device(key)
+            if (
+                not self.cloud_available or not current.get("cloud_online", True)
+                or not self._active(key, st, cfg) or not _same(st, current)
+            ):
+                raise _error()
+            return current
+
+        result = {"name": name, "verified": True, "transport": "local"}
+        async with self._lock(st):
+            if check().get("name") == name:
+                return result
+            sent = False
+            try:
+                await _observe(st, cfg)
+                check()
+                async with asyncio.timeout(WRITE_TIMEOUT), _connection(st, cfg) as api:
+                    if check().get("name") != st.get("name"):
+                        raise _error()
+                    sent = True
+                    response = await api.set_device_name(name)
+                    if getattr(response, "successful", False) is not True:
+                        raise RuntimeError("Missing local rename acknowledgement")
+            except _LAN_ERRORS:
+                raise _error("lan_uncertain" if sent else "lan_failed") from None
+
+        # Polling acquires this device's lock. Release it before refreshing.
+        # The ordinary local state reply does not include a verifiable name.
+        for delay in VERIFY_DELAYS:
+            await asyncio.sleep(delay)
+            try:
+                check()
+                await self.co.async_refresh()
+                if check().get("name") == name:
+                    return result
+            except HomeAssistantError:
+                break
+        raise _error("lan_uncertain")
+
     def _active(self, key: str, st: Row, config: Row) -> bool:
         current = (self.account if self.account is not None else self.co.data) or {}
         return (
             not self.co._stopped
+            and (not st.get("_lan_restored") or self.restored(key, st))
             and (self.cloud_available or st.get("owner") is True)
             and not self.co.client.login_rejected
             and not self.co.client.auth_error
@@ -121,6 +204,7 @@ class LanRouter:
         self.cloud_available = not offline
         if not offline:
             self.account = account
+            await self._owners.remember(self.bindings, account)
         self._latest = {k: v for k, v in self._latest.items() if k in account}
         baseline = self._latest.copy()
         if not self.bindings and not offline:
@@ -158,7 +242,7 @@ class LanRouter:
             if config["mode"] == "prefer_local" and prior_online:
                 row.update(online=True, state_source="cloud")
             if not offline or st.get("owner") is True:
-                pending.setdefault(st["did_int"], []).append((key, st, config))
+                pending.setdefault(st["did_int"], []).append((key, dict(st), dict(config)))
         await asyncio.gather(*(observe(lines) for lines in pending.values()))
         if self.co._stopped:
             raise ConnectionError("Integration stopped")
@@ -192,7 +276,7 @@ class LanRouter:
                     and row.get("DeviceType") == state.get("device_type")
                     and int(row.get("LineNo") or 0) == state.get("line_no", 0)
                     and int(row.get("LineType") or 0) == state.get("line_type", 0)
-                    and str(row.get("UserType")) != "1"
+                    and str(row.get("UserType")) == "2"
                 ):
                     return
         except (SwitcherApiError, OSError, TypeError, ValueError, LookupError, AttributeError):
@@ -203,6 +287,10 @@ class LanRouter:
         self, key: str, st: Row, op: str, args: Row, confirm: Confirm,
     ) -> bool:
         """Return False only if cloud routing is safe and explicitly allowed."""
+        if st.get("_lan_restored") and (
+            op != "power" or not self.restored(key, st)
+        ):
+            raise _error()
         cfg = self.bindings.get(str(st["did_int"]))
         if cfg is None:
             if not self.cloud_available or st.get("cloud_online") is False or st.get("control_mode"):
@@ -210,6 +298,9 @@ class LanRouter:
             return False
         if not _bound(st, cfg):
             raise _error()
+        # Retain the reviewed binding and identity even if a later refresh or
+        # options update mutates one of the dictionaries while we wait.
+        st, cfg = dict(st), dict(cfg)
         async with self._lock(st):
             def check() -> None:
                 if not self._active(key, st, cfg):
@@ -238,6 +329,14 @@ class LanRouter:
             except _LAN_ERRORS:
                 raise _error() from None
             check()
+            if op == "power" and args.get("on") and args.get("seconds"):
+                limit = fresh.get("auto_shutdown_s") or fresh.get("autoclosing")
+                if type(limit) is int and 0 < limit < args["seconds"]:
+                    self._publish(key, before, fresh)
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN, translation_key="timer_limit",
+                        translation_placeholders={"seconds": str(limit)},
+                    )
             if op == "breeze" and any(
                 before.get(k) != st.get(k)
                 for k in ("on", "mode", "fan", "target_temp", "swing", "remote_id")

@@ -86,6 +86,20 @@ async def test_local_shutdown_needs_observed_limit(pair):
     co.client.send_control_single.assert_not_called()
 
 
+async def test_fresh_preflight_limit_overrides_older_timer_permission(pair):
+    co, read, write, _ = pair
+    read.return_value = {**OFF, "auto_shutdown_s": 7200}
+    await co.async_refresh()
+    read.return_value = {**OFF, "auto_shutdown_s": 3600}
+    with pytest.raises(HomeAssistantError) as exc:
+        await co.async_set_switch("18", True, run_seconds=5400)
+    assert exc.value.translation_key == "timer_limit"
+    assert exc.value.translation_placeholders == {"seconds": "3600"}
+    assert co.data["18"]["auto_shutdown_s"] == 3600
+    write.assert_not_awaited()
+    co._send_and_confirm.assert_not_called()
+
+
 @pytest.mark.parametrize("mode", ["local", "prefer_local"])
 async def test_connection_loss_before_send_only(pair, mode):
     co, read, write, _ = pair
@@ -244,7 +258,7 @@ def test_cover_direction(position, up, down, target, expected):
     assert _toward({"position": position, "moving_up": up, "moving_down": down}, target) is expected
 
 
-@pytest.mark.parametrize("failure", ["missing", "other_line", "lost_session", "network"])
+@pytest.mark.parametrize("failure", ["missing", "other_line", "lost_session", "network", "no_role"])
 async def test_guest_fresh_cloud_check_prevents_stale_local_access(pair, failure):
     co, read, write, _ = pair
     await co.async_refresh()
@@ -255,12 +269,34 @@ async def test_guest_fresh_cloud_check_prevents_stale_local_access(pair, failure
         co.client.get_devices.return_value = []
     if failure == "other_line":
         co.client.get_devices.return_value[0]["LineNo"] = 1
+    if failure == "no_role":
+        co.client.get_devices.return_value[0].pop("UserType")
     if failure == "network":
         co.client.get_devices.side_effect = ConnectionError
     with pytest.raises(HomeAssistantError):
         await co.async_set_switch("18", True)
     read.assert_not_called()
     write.assert_not_called()
+    co._send_and_confirm.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["host", "owner"])
+async def test_in_place_route_or_permission_change_cancels_command(pair, change):
+    co, read, write, _ = pair
+    await co.async_refresh()
+
+    async def altered(*args):
+        if change == "host":
+            co.lan.bindings["18"]["host"] = "10.0.0.10"
+        else:
+            co.data["18"]["owner"] = True
+            co.lan.account["18"]["owner"] = True
+        return OFF
+
+    read.side_effect = altered
+    with pytest.raises(HomeAssistantError):
+        await co.async_set_switch("18", True)
+    write.assert_not_awaited()
     co._send_and_confirm.assert_not_called()
 
 

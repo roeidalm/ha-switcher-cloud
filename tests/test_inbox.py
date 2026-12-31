@@ -617,3 +617,36 @@ async def test_executor_queue_delay_cannot_cross_account_or_expiry(
         await box.async_respond("73", accept=True, selected=chosen)
     send.assert_not_called()
     assert "73" not in box.data["blocked"]
+
+
+async def test_device_events_explicit_private_deduplicated(hass, open_inbox, fetch, send):
+    from homeassistant.core import callback
+    from homeassistant.util.read_only_dict import ReadOnlyDict
+
+    box = await open_inbox()
+    received = []
+
+    @callback
+    def listen(event):
+        received.append(event.data)
+
+    remove_listener = hass.bus.async_listen(f"{DOMAIN}_device_event", listen)
+    try:
+        fetch.return_value = combine(page(kind=404), page(mid=74, kind=405), page(mid=75))
+        await box.async_list()
+        assert not received
+        assert not box.armed
+        object.__setattr__(box.entry, "options", ReadOnlyDict({"receive_device_events": True}))
+        box.push(3)
+        async_fire_time_changed(hass, datetime.now(UTC) + timedelta(seconds=3))
+        await hass.async_block_till_done()
+        assert [a["event"] for a in received] == ["peak_temperature", "zero_current"]
+        assert all(set(a) == {"message_id", "created", "config_entry_id", "event"} for a in received)
+        assert not box.armed
+        assert (await box.async_list(cached_only=True)).offers[0].message_id == 75
+        await box.async_list()
+        assert len(received) == 2
+        assert fetch.call_count == 3
+        assert not send.called
+    finally:
+        remove_listener()

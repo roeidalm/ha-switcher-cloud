@@ -6,7 +6,8 @@
         "description": "Connect a Switcher account. After signing in you can add local control for supported devices.",
         "menu_options": {
           "login": "Sign in",
-          "register": "Create an account (experimental)"
+          "register": "Create an account (experimental)",
+          "reset": "Reset a forgotten password"
         }
       },
       "login": {
@@ -41,6 +42,24 @@
         "data": {
           "password": "Password"
         }
+      },
+      "reset": {
+        "title": "Request a reset code",
+        "description": "Switcher will send a six-digit verification code to your email. Use this only for your own account.",
+        "data": {
+          "email": "Account email",
+          "send_code": "Send me the verification code"
+        }
+      },
+      "reset_finish": {
+        "title": "Choose a new password",
+        "description": "Changing the Switcher password can sign out other sessions. Your Home Assistant credentials will need to be updated separately.",
+        "data": {
+          "code": "Six-digit email code",
+          "password": "New password",
+          "repeat_password": "Repeat new password",
+          "confirm": "Replace my Switcher password"
+        }
       }
     },
     "error": {
@@ -51,14 +70,20 @@
       "terms_required": "Accept the terms to create an account.",
       "invalid_email": "Enter a valid email of at most 32 bytes.",
       "nickname": "Use a name of 1 to 10 characters, up to 32 bytes.",
-      "password_length": "Use 6 to 12 characters and at most 32 bytes."
+      "password_length": "Use 6 to 12 characters and at most 32 bytes.",
+      "reset_confirm": "Confirm the selected action to continue.",
+      "reset_code": "Enter all six digits.",
+      "reset_mismatch": "The passwords differ."
     },
     "abort": {
       "already_configured": "This Switcher account is already configured",
       "reauth_successful": "Re-authentication was successful",
       "wrong_account": "The password belongs to a different Switcher account",
       "rejected": "Switcher declined the request with code {code}.",
-      "registration_uncertain": "No confirmation. Check for an activation email before trying again."
+      "registration_uncertain": "No confirmation. Check for an activation email before trying again.",
+      "code_uncertain": "No confirmation was received. Check your inbox before requesting another code.",
+      "reset_uncertain": "The reset result is unknown. Try signing in before requesting another reset.",
+      "password_reset": "Switcher acknowledged the reset. Sign in with the new password or reauthenticate your existing entry."
     }
   },
   "entity": {
@@ -249,6 +274,27 @@
     },
     "related_changed": {
       "message": "A related invitation changed since your last review. No reply was sent. Review the inbox again."
+    },
+    "account_selection": {
+      "message": "Check your permission, selections and confirmation. Reopen the list before retrying."
+    },
+    "invite_unregistered": {
+      "message": "Switcher reports an unregistered recipient. An email may already have been sent. Check before inviting again."
+    },
+    "timer_limit": {
+      "message": "Requested timer exceeds the automatic shutoff of {seconds} seconds."
+    },
+    "schedule_full": {
+      "message": "Eight schedules are already saved. Edit or remove one first."
+    },
+    "schedule_local": {
+      "message": "Use a paired protocol 1 device. Local creation requires an enabled, representable boiler interval today. For other changes, select cloud and reload the list."
+    },
+    "group_changed": {
+      "message": "Check group membership, type, availability and confirmation. No batch was started."
+    },
+    "group_partial": {
+      "message": "Some group actions were not confirmed. Inspect each device before trying again."
     }
   },
   "services": {
@@ -433,6 +479,10 @@
         },
         "ac_temperature": {
           "name": "Breeze target (°C)"
+        },
+        "transport": {
+          "name": "Connection",
+          "description": "Explicit route. Local requests never fall back to cloud. List schedules on the chosen route before editing."
         }
       }
     },
@@ -594,6 +644,10 @@
         "name": {
           "name": "New name",
           "description": "Up to 32 UTF-8 bytes."
+        },
+        "transport": {
+          "name": "Connection",
+          "description": "Explicit route. Local requests never fall back to cloud. List schedules on the chosen route before editing."
         }
       }
     },
@@ -718,6 +772,207 @@
           "name": "Display unit"
         }
       }
+    },
+    "list_device_members": {
+      "name": "List device members",
+      "description": "Return the current owner and guest roster to an administrator. The response can contain email addresses.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID"
+        }
+      }
+    },
+    "share_devices": {
+      "name": "Invite someone to multiple devices",
+      "description": "Send one invitation request for all selected devices you administer. Use an array of distinct device IDs.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "devices": {
+          "name": "Devices"
+        },
+        "email": {
+          "name": "Recipient email"
+        },
+        "confirm": {
+          "name": "I confirm this change"
+        }
+      }
+    },
+    "leave_shared_device": {
+      "name": "Leave a shared device",
+      "description": "Give up your own guest access to all circuits. You will need another invitation to regain access.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID"
+        },
+        "confirm_did": {
+          "name": "Re-enter the same device ID"
+        },
+        "confirm": {
+          "name": "I confirm this change"
+        }
+      }
+    },
+    "set_nickname": {
+      "name": "Change Switcher display name",
+      "description": "Change how the signed-in account appears in device history.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "nickname": {
+          "name": "Display name"
+        },
+        "confirm": {
+          "name": "I confirm this change"
+        }
+      }
+    },
+    "sort_groups": {
+      "name": "Reorder Switcher groups",
+      "description": "Supply every nonzero group ID exactly once, in the desired order.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "groups": {
+          "name": "Ordered group IDs"
+        },
+        "confirm": {
+          "name": "I confirm this change"
+        }
+      }
+    },
+    "sort_devices": {
+      "name": "Reorder devices in a group",
+      "description": "Supply every device and line in the group exactly once as an array of objects with did and line_no. Use group 0 for ungrouped devices.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "group_id": {
+          "name": "Group ID"
+        },
+        "devices": {
+          "name": "Devices"
+        },
+        "confirm": {
+          "name": "I confirm this change"
+        }
+      }
+    },
+    "plug_auto_off": {
+      "name": "Power Plug auto-off",
+      "description": "Owner only. Use 61–1439 minutes. Zero needs both confirmations and selects the app’s unlimited preset (108000 seconds on the wire). This does not target boilers.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID"
+        },
+        "minutes": {
+          "name": "Minutes"
+        },
+        "confirm": {
+          "name": "Confirm change"
+        },
+        "confirm_disable": {
+          "name": "Allow the unlimited preset"
+        }
+      }
+    },
+    "mounting_direction": {
+      "name": "V4 wall orientation",
+      "description": "Read or change the numbered installation direction on an owned V4. Leave direction empty to read.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID"
+        },
+        "direction": {
+          "name": "Direction number"
+        },
+        "confirm": {
+          "name": "Confirm change"
+        }
+      }
+    },
+    "shutter_setup": {
+      "name": "Shutter mode and calibration",
+      "description": "Owner only. Calibration moves the shutter. Stay beside the switch, keep the path clear and verify travel in person. Acknowledgement does not confirm completion.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Device ID"
+        },
+        "line_no": {
+          "name": "Circuit (0 for standalone)"
+        },
+        "action": {
+          "name": "Action"
+        },
+        "confirm": {
+          "name": "Confirm change"
+        },
+        "present_and_clear": {
+          "name": "I am beside the shutter and its path is clear"
+        }
+      }
+    },
+    "control_group": {
+      "name": "Control a Switcher group",
+      "description": "Copy the exact members from Manage groups → List. Requires matching members of a single kind. Check the individual results before retrying.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "group_id": {
+          "name": "Group ID"
+        },
+        "command": {
+          "name": "Command"
+        },
+        "members": {
+          "name": "Reviewed list of devices and lines"
+        },
+        "confirm": {
+          "name": "Confirm change"
+        }
+      }
+    },
+    "breeze_profile": {
+      "name": "Browse Breeze remote profiles",
+      "description": "Find a profile by ID or enter a Breeze device ID to inspect its last reported remote. Results use the local library. Physical compatibility requires testing. This action never pairs a device or sends infrared commands.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "did": {
+          "name": "Breeze device ID"
+        },
+        "query": {
+          "name": "Full or partial remote ID"
+        },
+        "offset": {
+          "name": "Skip matches"
+        },
+        "limit": {
+          "name": "Results per page"
+        }
+      }
     }
   },
   "issues": {
@@ -737,7 +992,11 @@
           "browse": "History, costs and firmware",
           "inventory": "My devices and permissions",
           "inbox_status": "Invitation watch and saved copies",
-          "lan": "Local connection and cloud fallback"
+          "lan": "Local connection and cloud fallback",
+          "nickname": "Change my display name",
+          "leave_shared": "Leave a shared device",
+          "schedule_devices": "Device schedules",
+          "event_options": "Switcher events"
         }
       },
       "inbox": {
@@ -753,14 +1012,16 @@
         "description": "Only devices you administer are listed.",
         "data": {
           "device": "Device",
-          "operation": "Invite or revoke access"
+          "operation": "Access management"
         }
       },
       "invite": {
         "title": "Invite a user",
         "data": {
-          "email": "Email"
-        }
+          "email": "Email",
+          "additional": "Other devices to share"
+        },
+        "description": "Device #{did} is selected. You can add other devices you administer for this recipient. Review the full list before sending."
       },
       "guests": {
         "title": "Revoke access",
@@ -873,7 +1134,8 @@
         "description": "{model} · Cloud device #{device}\n\nPrivate address **{host}** · Local device ID **{device_id}**\n\nCheck that the address and ID still belong to this device. Saving changes the connection mode and keeps the saved credentials for periodic local status requests and control.",
         "data": {
           "mode": "Connection mode",
-          "confirm": "I verified this connection and have permission for local polling and control"
+          "confirm": "I verified this connection and have permission for local polling and control",
+          "cold_start": "Allow local power for one hour after the last verified owner check if HA restarts without cloud access (Local only)"
         }
       },
       "confirm_related": {
@@ -882,6 +1144,72 @@
         "data": {
           "confirm_action": "I confirm this action",
           "reviewed": "I checked the related messages and want to reply to this ID"
+        }
+      },
+      "roster": {
+        "title": "Access to device #{did}",
+        "description": "**Administrator**\n\n{owner}\n\n**Other users**\n\n{others}"
+      },
+      "nickname": {
+        "title": "Change Switcher display name",
+        "description": "Change how the signed-in account appears in device history.",
+        "data": {
+          "nickname": "Display name",
+          "confirm": "I confirm this change"
+        }
+      },
+      "leave_shared": {
+        "title": "Leave a shared device",
+        "description": "Give up your own guest access to all circuits. You will need another invitation to regain access.",
+        "data": {
+          "device": "Shared device",
+          "confirm_did": "Re-enter the same device ID",
+          "confirm": "I confirm this change"
+        }
+      },
+      "event_options": {
+        "title": "Switcher events",
+        "description": "When enabled, a push signal triggers a read of the shared unread inbox, even when invitation watch is paused. This may consume invitations. They are saved without replying. HA fires switcher_cloud_device_event for recognized vendor alerts.",
+        "data": {
+          "receive_device_events": "Allow inbox reads for device events"
+        }
+      },
+      "schedule_devices": {
+        "title": "Device schedules",
+        "description": "Continue to read the schedules from the selected device. Local support varies by model. Cloud and local identifiers are separate.",
+        "data": {
+          "device": "Device or circuit",
+          "transport": "Connection"
+        }
+      },
+      "schedule_list": {
+        "title": "Schedules for {device}",
+        "description": "{rows}\n\nSelect a row to edit or delete. Local changes are limited to adding and removing supported timers.",
+        "data": {
+          "action": "Action",
+          "timer_id": "Existing schedule"
+        }
+      },
+      "schedule_edit": {
+        "title": "Weekly editor",
+        "description": "Use local time in {zone} with seconds set to zero. Leave weekdays empty for one run. Use a future start for new times. For an overnight run, select the next date for the end.",
+        "data": {
+          "start": "Start",
+          "end": "End",
+          "days": "Repeat on",
+          "enabled": "Enabled",
+          "power": "Turn on (off when unchecked)",
+          "value": "Shutter opening",
+          "ac_mode": "AC mode",
+          "ac_temperature": "Setpoint",
+          "ac_fan": "Fan speed"
+        }
+      },
+      "schedule_review": {
+        "title": "Confirm schedule change",
+        "description": "{device} · {route} · {action}\n\n{summary}\n\nThis changes the device schedule and may cause future operation.",
+        "data": {
+          "confirm": "Apply this change"
         }
       }
     },
@@ -895,7 +1223,11 @@
       "lan_not_found": "No unique local match was found. Enter the details manually or cancel.",
       "lan_conflict": "Another device already uses this address or local ID. Check the saved connections.",
       "lan_reuse_discovery": "Choose either the saved connection or local discovery.",
-      "lan_cannot_reuse": "No valid saved connection matches this device. Enter the details again or use local discovery."
+      "lan_cannot_reuse": "No valid saved connection matches this device. Enter the details again or use local discovery.",
+      "nickname": "Use 1–10 characters, up to 32 bytes.",
+      "account_confirm": "Confirm the selected action to continue.",
+      "leave_confirm": "Enter the exact device ID and confirm to give up your own access.",
+      "schedule_input": "Check the dates, daylight saving transition and whole minutes."
     },
     "abort": {
       "unavailable": "The account is unavailable. Check the connection and sign-in.",
@@ -919,7 +1251,19 @@
       "lan_removed": "This device is unavailable or its identity changed. Check account access or choose Cloud only to remove a saved connection.",
       "lan_reuse_conflict": "Another device uses this address or local ID. Check the saved connections and try again.",
       "related_changed": "A related invitation changed since your last review. No reply was sent. Review the inbox again.",
-      "related_unconfirmed": "Review was not confirmed. No reply was sent."
+      "related_unconfirmed": "Review was not confirmed. No reply was sent.",
+      "invite_unregistered": "Switcher reports an unregistered recipient. An email may already have been sent. Check before inviting again.",
+      "leave_unverified": "Switcher acknowledged the request, but removal is unconfirmed. Review access before retrying.",
+      "no_shared": "No shared device is listed.",
+      "no_schedule_devices": "No supported devices are online.",
+      "schedule_read_error": "Cannot read the schedules via this connection.",
+      "no_schedules": "There are no editable schedules for this connection.",
+      "schedule_saved": "The change was verified by reading back the schedules.",
+      "schedule_write_error": "The change was not verified. Check the device list before retrying.",
+      "cancelled": "Cancelled without making changes.",
+      "schedule_full": "Eight schedules are already saved. Edit or remove one first.",
+      "schedule_fields": "Check the schedule fields and target. New boiler and heater schedules require both start and end.",
+      "schedule_local": "Use a paired protocol 1 device. Local creation requires an enabled, representable boiler interval today. For other changes, select cloud and reload the list."
     }
   },
   "selector": {
@@ -939,7 +1283,8 @@
     "operation": {
       "options": {
         "invite": "Invite a user",
-        "revoke": "Revoke access"
+        "revoke": "Revoke access",
+        "roster": "View members"
       }
     },
     "group_action": {
@@ -1023,6 +1368,29 @@
         "prefer_local": "Prefer local with cloud fallback",
         "local": "Local only for basic controls",
         "cloud": "Cloud only · Remove local connection"
+      }
+    },
+    "schedule_transport": {
+      "options": {
+        "cloud": "Cloud",
+        "local": "Local network"
+      }
+    },
+    "shutter_operation": {
+      "options": {
+        "status": "Read status",
+        "manual": "Manual",
+        "automatic": "Automatic",
+        "calibrate": "Start calibration"
+      }
+    },
+    "group_command": {
+      "options": {
+        "turn_on": "Turn on",
+        "turn_off": "Turn off",
+        "open": "Open",
+        "close": "Close",
+        "stop": "Stop"
       }
     }
   }

@@ -11,11 +11,13 @@ from homeassistant.helpers.typing import ConfigType
 from .const import DOMAIN, PLATFORMS
 from .coordinator import SwitcherCloudConfigEntry, SwitcherCloudCoordinator
 from .inbox import inbox_store
+from .lan_cache import lan_store
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    from .account_actions import register_account_actions
     from .firmware import register_firmware
     from .groups import register_groups
     from .history import async_register_history_services
@@ -26,6 +28,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     from .settings import register_settings
 
     register_invitations(hass)
+    register_account_actions(hass)
     register_groups(hass)
     register_schedules(hass)
     register_notifications(hass)
@@ -57,6 +60,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntry
         nonlocal paired
         if (bindings := updated.options.get("lan", {})) != paired:
             paired = bindings
+            await coordinator.lan.invalidate()
             await coordinator.async_refresh()
 
     entry.async_on_unload(entry.add_update_listener(_options_updated))
@@ -79,6 +83,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntr
 async def async_remove_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntry) -> None:
     """Remove this account's saved inbox when its configuration is deleted."""
     await inbox_store(hass, entry.entry_id).async_remove()
+    await lan_store(hass, entry.entry_id).async_remove()
 
 
 async def async_remove_config_entry_device(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any
+from uuid import uuid4
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState, ConfigFlowResult
@@ -17,6 +18,7 @@ from homeassistant.helpers.selector import (
 
 from .const import DOMAIN
 from .lan_api import model_for
+from .lan_cache import eligible
 from .lan_config import LanModel, endpoint_errors, valid_config
 from .lan_discovery import _mac, discover
 
@@ -179,14 +181,31 @@ class LanSteps:
         """Keep the destination and credentials together and out of editable fields."""
         if self._lan_conflict(saved):
             return self.async_abort(reason="lan_reuse_conflict")
+        can_restore = self._lan_targets[self._lan_did][2] and eligible(saved)
         errors = {}
         if user_input is not None:
             if user_input.get("mode") not in _LOCAL_MODES:
                 return self.async_abort(reason="stale")
             self._lan_mode = user_input["mode"]
             if user_input.get("confirm") is True:
-                return self._lan_save({**saved, "mode": self._lan_mode})
+                changed = {**saved, "mode": self._lan_mode}
+                changed.pop("restart_id", None)
+                if (
+                    can_restore
+                    and self._lan_mode == "local"
+                    and user_input.get("cold_start") is True
+                ):
+                    changed["restart_id"] = uuid4().hex
+                return self._lan_save(changed)
             errors = {"confirm": "lan_permission"}
+        fields: dict[Any, Any] = {
+            vol.Required("mode", default=self._lan_mode): SelectSelector(
+                SelectSelectorConfig(options=_LOCAL_MODES, translation_key="lan_mode")
+            )
+        }
+        if can_restore:
+            fields[vol.Required("cold_start", default="restart_id" in saved)] = bool
+        fields[vol.Required("confirm", default=False)] = bool
         return self.async_show_form(
             step_id="lan_reuse",
             description_placeholders={
@@ -195,14 +214,7 @@ class LanSteps:
                 "host": saved["host"],
                 "device_id": saved["device_id"],
             },
-            data_schema=vol.Schema(
-                {
-                    vol.Required("mode", default=self._lan_mode): SelectSelector(
-                        SelectSelectorConfig(options=_LOCAL_MODES, translation_key="lan_mode")
-                    ),
-                    vol.Required("confirm", default=False): bool,
-                }
-            ),
+            data_schema=vol.Schema(fields),
             errors=errors,
             last_step=True,
         )
