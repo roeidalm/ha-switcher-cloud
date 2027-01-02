@@ -15,7 +15,7 @@ The account action `switcher_cloud.monthly_report_email` reads the monthly elect
 
 ## Model-specific settings in 1.5
 
-* **mounting_direction** applies only to V4 (0317). Omit `direction` to inspect the current value. A confirmed change uses one of the four app choices, numbered 1–4. The integration checks the result in the cloud inventory.
+* **mounting_direction** applies only to V4 (0317). Omit `direction` to inspect the current value. A confirmed change uses one of the four app choices, numbered 1–4. The integration checks the result on the selected route. A paired V4 requires a valid local reading to write directly.
 * **plug_auto_off** applies only to Power Plug (01A8). Omit `minutes` to inspect the reported seconds. With `confirm: true`, use 61–1439 minutes for a finite limit. Zero requires a second `confirm_disable: true` and cloud access. This sends the app's special 108000-second value. The response labels this `app_unlimited`. Actual firmware behavior is unverified. This setting is unavailable for water heaters.
 * **shutter_setup** supports standalone Runner shutters and shutter channels on S11/S12. Start with `action: status`. The cloud actions `manual`, `automatic` and `calibrate` require `confirm: true` and `present_and_clear: true`. Calibration can move the shutter. Only proceed while present, with a clear path and a stationary, unlocked shutter. Automatic mode requires a calibrated position. A calibration response means the request was acknowledged. Verify completion separately.
 

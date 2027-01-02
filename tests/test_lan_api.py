@@ -278,3 +278,39 @@ async def test_invalid_enum_bytes_are_not_silent_defaults(api):
     api.get_breeze_state.return_value = SwitcherThermostatStateResponse(bytes(data))
     with pytest.raises(ValueError):
         await lan_api.read(api, dict(row("0E01"), remote_id="ELEC7022"))
+
+
+@pytest.mark.parametrize("problem", ["short", "id", "op", "size", "name", "field"])
+async def test_extended_packet_guard_blocks_changes_before_transport(api, monkeypatch, problem):
+    from aioswitcher.api import packets
+
+    api._login.return_value = ("00000000", SimpleNamespace(session_id="01020304", successful=True))
+    payload = b"\xff\x01\x02\x01" + bytes(8)
+    options = {"timer": payload}
+    if problem == "short":
+        options["timer"] = payload[:-1]
+    elif problem == "id":
+        options["timer"] = bytes(12)
+    elif problem == "op":
+        options["update"] = True
+    elif problem == "size":
+        monkeypatch.setattr(packets, "CREATE_SCHEDULE_PACKET", packets.CREATE_SCHEDULE_PACKET + "00")
+    elif problem == "name":
+        options = {"name": "מ" * 17}
+    else:
+        options["timer"] = b"\xff\x02" + payload[2:]
+    with pytest.raises(ValueError):
+        await lan_api.s201_extra(api, "000123", lambda: None, **options)
+    api._send_packet.assert_not_called()
+
+
+@pytest.mark.parametrize("code", ["0317", "030B", "01A8"])
+@pytest.mark.parametrize("direction", [0, 1, 4, 5, 255])
+async def test_local_direction_is_only_exposed_on_v4(api, code, direction):
+    packet = plug_frame()
+    packet[101] = direction
+    api.get_state.return_value = SwitcherStateResponse(bytes(packet))
+    state = await lan_api.read(api, row(code))
+    assert state.get("mounting_direction") == (
+        direction if code == "0317" and 1 <= direction <= 4 else None
+    )

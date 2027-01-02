@@ -16,16 +16,16 @@ The LAN adapter uses [aioswitcher](https://github.com/TomerFi/aioswitcher). Dire
 
 | Device | Local operations | TCP | Credentials beyond the LAN ID |
 | --- | --- | --- | --- |
-| Touch, Mini, V4, V2 ESP and QCA | Power, timed runs, automatic shutoff, readings, schedule list/create/delete and rename | 9957 | Login key |
-| Power Plug | Power, readings, finite automatic shutoff, schedule list/delete and rename | 9957 | Login key |
+| Touch, Mini, V4, V2 ESP and QCA | Power, timed runs, automatic shutoff, readings, schedule list/create/update/delete and UTF-8 rename | 9957 | Login key |
+| Power Plug | Power, readings, finite automatic shutoff, schedule list/create/update/delete and UTF-8 rename | 9957 | Login key |
 | Heater | Power, timed runs, readings | 10000 | Vendor token |
 | Runner, Runner Mini | Position, stop, child lock, readings | 10000 | None |
 | Runner S11, S12 | Shutters and light switches on accessible circuits | 10000 | Vendor token |
 | Light SL01–SL04 and Mini variants in the device list | On/off for accessible circuits | 10000 | Vendor token |
 | Breeze | Basic climate control using an already paired remote, readings | 10000 | None |
-| On Wall S216 | Cloud only | — | — |
+| On Wall S216 | Passive, one-time diagnostic only. Commands use cloud. | — | — |
 
-Support is experimental. The adapter covers 18 of the 19 known product identifiers. The On Wall S216 uses a different state layout from the Heater, and aioswitcher 6.8 and 6.9 do not identify it as a supported local model.
+Support is experimental. The command adapter covers 18 of the 19 known product identifiers. The On Wall S216 uses a different state layout from the Heater, and aioswitcher 6.8 and 6.9 do not identify it as a supported local model.
 
 On aioswitcher 6.8 the SL04 compatibility client uses the library's token, framing and message helpers for all four circuits. Its optional six-second listener uses the library's datagram parser and the SL04 device identifier from version 6.9. It checks the hardware address against the selected device, accepts only a unique private endpoint and requires a separate vendor token. Hosts with native SL04 support use it directly. These checks have been tested with synthetic broadcasts and simulated devices.
 
@@ -43,25 +43,41 @@ The account normally loads through Switcher. Shared devices require current acco
 
 ## Optional restart during a cloud outage
 
-After pairing a supported owner device, select **Reuse the saved connection**, choose **Local only**, then enable the restart option and confirm. The option is off by default. It supports the five protocol-1 water heaters, Power Plug and Heater. Switching to cloud or prefer local removes the enrollment.
+After pairing a supported owner device, select **Reuse the saved connection**, choose **Local only**, then enable the restart option and confirm. The option is off by default. It supports the 18 models in the table with local control. Each panel circuit needs its own verified ownership record. An inconsistent panel or a guest circuit prevents enrollment of that panel. Switching to cloud or prefer local removes the enrollment.
 
-If HA restarts during a connection failure, a recent owner check can authorize local power and timed runs on models that support them. HA needs a fresh local reading before it can show the device as available. The temporary inventory contains no cloud control password. All device settings and schedules still require a full account refresh after restart.
+If HA restarts during a connection failure, a recent owner check can authorize power, supported timed runs, light switching, shutter position, stop and child lock, and basic Breeze climate commands. Breeze requires the previously verified remote profile to match the local report. HA needs a fresh local reading before it can show a device as available. The temporary inventory contains no cloud control password. Administrative settings, schedules and Breeze timers still require a full account refresh after restart.
 
-Enrollment expires within one hour of the last saved authenticated owner check. HA refreshes that check at most once every five minutes while the account is online. The private store contains the check time, entry revision, device IDs and random pairing identifiers. A configuration change, observed loss of ownership or authentication rejection invalidates eligibility. A transfer or revocation that happens while disconnected cannot be observed until the next successful account check. Leave this option off when immediate revocation is required.
+Enrollment expires within one hour of the last saved authenticated owner check. HA refreshes that check at most once every five minutes while the account is online. The private store contains the check time, entry revision, device IDs, circuit numbers, the Breeze profile ID when applicable and random pairing identifiers. A configuration change, observed loss of ownership or authentication rejection invalidates eligibility. A transfer or revocation that happens while disconnected cannot be observed until the next successful account check. Leave this option off when immediate revocation is required.
 
 ## Explicit local schedules
 
 `manage_schedules` defaults to `transport: cloud`. Choose `transport: local` explicitly for a paired protocol-1 device. The response includes `transport: local`. Always list schedules using the same transport before editing. IDs are scoped to that list. Local requests cannot fall back to a cloud operation. For shared devices the integration rechecks access with Switcher before a local request and again before a change.
 
 * **List** returns the original timestamps, days and enabled flags, including disabled entries.
-* **Create** is available for Touch, Mini, V4 and both V2 variants. The local library creates an enabled interval on the HA host's current calendar date, using its operating system time zone. Choose future start and end times on that date and specify the UTC offsets. An interval that fails to round-trip exactly through the library is rejected. Recurring days are supported. Creation checks the current local shutoff limit, duplicate intervals and the eight-slot capacity including disabled entries.
-* **Delete** requires an existing local ID representable as a single decimal digit. Configure checks that the reviewed entry still matches the fresh device list.
-* **Update** and other dates require choosing the cloud and reloading the list there. The local library cannot edit an existing entry in place.
+* **Create** is available on Touch, Mini, V4, both V2 variants and Power Plug. Choose a future start, optional recurring days and the enabled flag. For water heaters supply an end time. The interval must fit the current local shutoff limit. Power Plug schedules specify a single on or off action, with no end time. Creation rejects duplicates and counts disabled slots toward the eight-slot limit.
+* **Update** edits a slot in place, including its enabled flag, days and start time. It preserves the existing slot ID. Changing a Power Plug entry with unexpected end-time data is blocked.
+* **Delete** removes a single selected local slot. Update and delete require an existing local ID representable as a single decimal digit. Configure checks that the reviewed entry still matches the fresh device list.
 
-Creation and deletion require confirmation. A readback must show the expected change and preserve the other schedules. If verification fails, reload the list before deciding whether to retry.
+Use explicit UTC offsets and minute precision in service calls. The editor uses HA local time. The standard library clock API is used only for enabled heater intervals that preserve both timestamps exactly. Other dates, disabled schedules, Power Plug actions and in-place changes use the same S201 packet format with absolute timestamps. Creation, update and deletion require confirmation. A readback must show the expected change and preserve the other schedules. If verification fails, reload the list before deciding whether to retry.
 
 ## Local settings
 
-For the six protocol-1 models above, owners can select `transport: local` on `rename_device`. The local library accepts 2 to 32 printable ASCII characters with correct byte padding. Use the default cloud transport for Hebrew and other UTF-8 names. A local rename checks the device locally before writing and requires an online account to verify the new name in a fresh inventory read.
+For the six protocol-1 models above, owners can select `transport: local` on `rename_device`. Names can use 1 to 32 printable UTF-8 bytes, including Hebrew. A local rename checks the device locally before writing and requires an online account to verify the new name in a fresh inventory read.
 
 The Power Plug supports finite `plug_auto_off` settings of 61 to 1439 whole minutes through a paired route. The unlimited setting is outside the library's range and requires an authorized cloud path. The adapter checks the resulting local timer before confirming a change.
+
+
+## Compatibility checks
+
+The S201 extension uses the installed library's existing session and packet transport. It checks the packet template and fixed field lengths before sending a change. The compatibility tests exercise aioswitcher 6.8 and 6.9 with simulated devices. Changes to the library's internal transport may require adapting the extension.
+
+In the Switcher 2.59 static review, the S201 add and update builders both use a 12-byte schedule record. Their respective operations appear at `0x1000aa7f8` and `0x1000abca8`. The Power Plug editor sets its switch state at `0x1002da354` and `0x1002da6a8`, then the start time at `0x1002db0dc`. Its create and update actions use the S201 requests. Observing the app's request layout cannot establish acceptance by every device firmware. The tests do not exercise real hardware.
+
+
+## Device labels and passive On Wall readings
+
+**Configure → Add by device label** accepts a MAC or the text of a Switcher QR link. It extracts only the dmac parameter, never loads the linked page and checks the selected account for an unambiguous match. Unmatched devices can be rechecked explicitly after association or sharing. No Wi-Fi password, account assignment or hardware initialization is sent by this flow.
+
+**Configure → On Wall local reading** listens for six seconds only when explicitly requested. The experimental parser checks the model, MAC, length and state layout of the broadcast. It rejects conflicting sources. A matching broadcast may show the relay state and reported watts. This reading is unauthenticated. It is never used to choose a control endpoint or update a relay entity. Missing broadcasts on a routed network do not establish that a device is offline. [Upstream On Wall support discussion](https://github.com/TomerFi/aioswitcher/issues/832).
+
+The local V4 mounting direction path requires a recognized direction in the live state and rechecks the result after writing. A changed direction cancels the request. A paired endpoint with no direction field can use the cloud only under the prefer-local policy and before a local write.

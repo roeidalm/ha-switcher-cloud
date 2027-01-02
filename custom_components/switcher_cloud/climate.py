@@ -156,7 +156,10 @@ class BreezeClimate(SwitcherCloudEntity, ClimateEntity):
             and state.get("device_type", "").upper() == "0E01"
             and self._remotes.get(state.get("remote_id")) is not None
             and isinstance(state.get("on"), bool)
-            and bool(state.get("device_pwd"))
+            and (
+                bool(state.get("device_pwd"))
+                or (state.get("_lan_restored") is True and self.coordinator.lan.restored(self._did, state))
+            )
         )
 
     @callback
@@ -213,7 +216,8 @@ class BreezeClimate(SwitcherCloudEntity, ClimateEntity):
         async with self._write_lock:
             state = self._st()
             remote = self._remotes.get(state.get("remote_id"))
-            if not self.available or remote is None:
+            if (not self.available or remote is None
+                    or (timer_minutes is not None and state.get("_lan_restored"))):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="device_unavailable"
                 )
@@ -234,7 +238,7 @@ class BreezeClimate(SwitcherCloudEntity, ClimateEntity):
                 if command is None:
                     return
                 client = self.coordinator.client
-                body = command.body(
+                body = None if state.get("_lan_restored") else command.body(
                     state["did_int"], client.uid, client.pwd_block(state["device_pwd"])
                 )
             except (KeyError, ValueError, RuntimeError) as err:
@@ -299,7 +303,7 @@ class BreezeClimate(SwitcherCloudEntity, ClimateEntity):
         self, *, assume_on: bool | None = None, minutes: int | None = None
     ) -> None:
         async with self._write_lock:
-            if not self.available:
+            if not self.available or self._st().get("_lan_restored"):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="device_unavailable"
                 )

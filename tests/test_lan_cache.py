@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -12,11 +13,14 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.switcher_cloud import lan
+from custom_components.switcher_cloud import climate, cover, lan, light, switch
 from custom_components.switcher_cloud.api import SwitcherClient, SwitcherConnectionError
+from custom_components.switcher_cloud.breeze import get_remote
 from custom_components.switcher_cloud.const import DOMAIN
 from custom_components.switcher_cloud.coordinator import SwitcherCloudCoordinator
+from custom_components.switcher_cloud.devices import PANEL_LINES, classify, is_water_heater
 from custom_components.switcher_cloud.lan_cache import lan_store
+from custom_components.switcher_cloud.lan_config import MODELS
 
 ROW = {
     "did": "42",
@@ -203,4 +207,143 @@ async def test_expiry_or_auth_rejection_during_preflight_prevents_write(owner, r
     lan._observe.side_effect = revoke
     with pytest.raises(HomeAssistantError):
         await co.async_set_switch("42", True)
+    lan.lan_api.write.assert_not_awaited()
+
+
+def configure_owner(co, code, line=0):
+    model = MODELS[code]
+    co.lan.bindings["42"].update(
+        model=code, token="A" * 22 + "==" if model.token_needed else None,
+        device_key="ef" if model.protocol_type == 1 else "00",
+    )
+    key = f"42_L{line}" if line else "42"
+    row = {
+        **ROW, "device_type": code, "family": classify(code)[0].value,
+        "line_no": line, "line_type": PANEL_LINES[code][line - 1] if line else 0,
+        "boiler": is_water_heater(code),
+    }
+    if code == "0E01":
+        row["remote_id"] = "ELEC7022"
+    co.client.poll.return_value = {key: row}
+    return key
+
+
+@pytest.mark.parametrize(
+    ("code", "line"),
+    [(code, n) for code in sorted(MODELS) for n in (
+        range(1, len(PANEL_LINES[code]) + 1) if code in PANEL_LINES else (0,)
+    ) if code != "0321"],
+)
+async def test_only_exact_owner_lines_reappear_without_cloud_credentials(owner, code, line):
+    new, store = owner
+    online = new()
+    key = configure_owner(online, code, line)
+    await online.async_refresh()
+    cache = await store.async_load()
+    assert set(cache["owners"]) == {key}
+    assert "device_pwd" not in str(cache) and CFG["host"] not in str(cache)
+    co = new(offline=True)
+    await co.async_refresh()
+    assert co.last_update_success and set(co.data) == {key}
+    st = co.require_device(key, allow_restored=True)
+    assert st["online"] and st["owner"] and "device_pwd" not in st
+    assert st["device_type"] == code and st["line_no"] == line
+    with pytest.raises(HomeAssistantError):
+        co.require_device(key)
+    lan.lan_api.write.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reason", ["guest", "other", "line", "duplicate", "password"])
+async def test_ambiguous_panel_rejects_entire_restart_enrollment(owner, reason):
+    new, store = owner
+    co = new()
+    key = configure_owner(co, "0F01", 3)
+    other = {**co.client.poll.return_value[key], "line_no": 1, "line_type": 3}
+    other.update({
+        "guest": {"owner": False}, "other": {"dmac": "02:11:22:33:44:99"},
+        "line": {"line_type": 12}, "duplicate": {"line_no": 2}, "password": {"device_pwd": ""},
+    }[reason])
+    co.client.poll.return_value["42_L1"] = other
+    await co.async_refresh()
+    assert not await store.async_load()
+
+
+@pytest.mark.parametrize("op", ["power", "position", "lock", "stop"])
+async def test_panel_outage_commands_only_use_original_line(owner, op):
+    new, _ = owner
+    online = new()
+    key = configure_owner(online, "0F02", 1 if op == "power" else 3)
+    await online.async_refresh()
+    co = new(offline=True)
+    await co.async_refresh()
+    before = {"position": 0, "on": False, "locked": False, "moving_up": op == "stop"}
+    lan._observe.side_effect = [before, {
+        **before, "position": 100, "on": True, "locked": True, "moving_up": False,
+    }]
+    if op == "power":
+        await light.SwitcherCloudMixLight(co, key).async_turn_on()
+    elif op == "lock":
+        await switch.SwitcherCloudChildLock(co, key).async_turn_on()
+    elif op == "stop":
+        await cover.SwitcherCloudCover(co, key).async_stop_cover()
+    else:
+        await cover.SwitcherCloudCover(co, key).async_open_cover()
+    lan.lan_api.write.assert_awaited_once()
+    _, row, operation, _ = lan.lan_api.write.await_args.args
+    assert operation == op and row["line_no"] == (1 if op == "power" else 3)
+    assert "device_pwd" not in row
+    with pytest.raises(HomeAssistantError):
+        await co.async_control(key, b"cloud", lambda _: True)
+
+
+async def test_breeze_offline_only_existing_remote_and_basic_climate(owner, hass):
+    new, _ = owner
+    online = new()
+    key = configure_owner(online, "0E01")
+    await online.async_refresh()
+    co = new(offline=True)
+    state = {
+        "on": True, "mode": 4, "fan": 1, "target_temp": 26, "temperature": 27.5,
+        "swing": False, "remote_id": "ELEC7022",
+    }
+    lan._observe.return_value = state
+    await co.async_refresh()
+    remote = await hass.async_add_executor_job(get_remote, state["remote_id"])
+    entity = climate.BreezeClimate(co, key, {remote.remote_id: remote})
+    assert entity.available
+    with pytest.raises(HomeAssistantError):
+        await entity.async_turn_on_with_timer(10)
+    with pytest.raises(HomeAssistantError):
+        await entity.async_assume_state(False)
+    lan.lan_api.write.assert_not_awaited()
+    lan._observe.side_effect = [state, {**state, "on": False}]
+    await entity.async_turn_off()
+    lan.lan_api.write.assert_awaited_once()
+    assert lan.lan_api.write.await_args.args[2] == "breeze"
+    co.data[key]["remote_id"] = "OTHER"
+    assert not entity.available and not co.lan.restored(key, co.data[key])
+
+
+@pytest.mark.parametrize("case", ["restore", "permission", "mapping"])
+async def test_outage_command_queued_across_recovery_never_changes_targets(owner, case):
+    new, _ = owner
+    online = new()
+    await online.async_refresh()
+    co = new(offline=True)
+    await co.async_refresh()
+    async with co._command_locks.setdefault("42", asyncio.Lock()):
+        task = asyncio.create_task(co.async_set_switch("42", True))
+        await asyncio.sleep(0)
+        if case == "restore":
+            co.client.poll.side_effect = None
+            co.client.poll.return_value = {"42": ROW.copy()}
+            co.client.uid = 4
+            co.client.session_ready.return_value = True
+            await co.async_refresh()
+        elif case == "permission":
+            co.data["42"]["owner"] = False
+        else:
+            co.lan.bindings["42"]["device_id"] = "000def"
+    with pytest.raises(HomeAssistantError):
+        await task
     lan.lan_api.write.assert_not_awaited()

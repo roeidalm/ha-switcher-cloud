@@ -36,8 +36,9 @@ The device must already have internet access and belong to a Switcher account. T
 
 ## Coverage
 
-The integration maps 19 product identifiers in offline tests. Hardware, firmware and access rights vary. This beta has no guarantee of complete app or premium feature coverage. Wi-Fi provisioning, learning a new remote, factory reset and firmware installation require separate support. A shared account cannot assume ownership rights.
+The integration maps 19 product identifiers in offline tests. Hardware, firmware and access rights vary. This beta has no guarantee of complete app or premium feature coverage. Wi-Fi provisioning, direct IR capture and firmware installation require separate support. A shared account cannot assume ownership rights.
 
+- [Breeze matching and supervised binding](breeze.md)
 - [Account actions and sharing](account-actions.md)
 - [App feature matrix in Hebrew](coverage.md)
 - [History and electricity reports](history.md)

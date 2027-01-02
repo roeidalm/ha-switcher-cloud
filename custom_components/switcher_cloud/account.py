@@ -53,10 +53,12 @@ class Rejected(SwitcherApiError):
 
 
 def _checked(reply: dict, command: int) -> bytes:
-    if reply.get("cmd") != command or "errcode" not in reply:
+    if reply.get("cmd") != command or type(reply.get("errcode")) is not int:
         raise SwitcherApiError("Unexpected response to account request")
     if reply["errcode"]:
         raise Rejected(reply["errcode"])
+    if not isinstance(reply.get("body"), bytes):
+        raise SwitcherApiError("Invalid account reply")
     return reply["body"]
 
 

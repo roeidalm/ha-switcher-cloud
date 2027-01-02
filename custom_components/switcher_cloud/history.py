@@ -18,7 +18,7 @@ from homeassistant.util import dt as dt_util
 from .api import SwitcherApiError, SwitcherAuthError
 from .const import DOMAIN
 from .devices import CURTAIN_LINE, LIGHT_LINE, PANEL_LINES, Family, classify_line, model_code
-from .local_reports import local_report
+from .local_reports import display_name, local_report
 from .management import coordinator_for
 from .webapi import post
 
@@ -84,6 +84,7 @@ SCHEMAS = {
         {
             **FIELDS,
             **SOURCE,
+            vol.Optional("include_actor_names", default=False): bool,
             vol.Optional("page", default=1): vol.All(_page, vol.Range(min=1, max=10000)),
         }
     ),
@@ -168,8 +169,8 @@ def _checked(row: Any, did: int, line: int = 0) -> dict:
     return row
 
 
-def _record(row: dict) -> dict:
-    """Allowlist control values. Omit account names, UIDs, photos and unrelated fields."""
+def _record(row: dict, *, include_actor_names: bool = False) -> dict:
+    """Include only explicitly requested nicknames. Never fall back to a login or UID."""
     result = {}
     for key, name in (
         ("OpenTime", "opened_at"),
@@ -195,8 +196,8 @@ def _record(row: dict) -> dict:
     ):
         if row.get(key) is not None:
             result[name] = _integer(row[key])
-    # The app uses these exact system labels in its nickname fields. Only
-    # return allowlisted source categories, never identities or arbitrary text.
+    # Switcher can use the same fields for system labels and human nicknames.
+    # Never turn an operation code, account or photo into a person's name.
     categories = {"AutoShutdown": "auto_shutdown", "Schedule": "schedule", "Manual": "manual"}
     for key, name in (
         ("OpenNick", "open_source"), ("CloseNick", "close_source"),
@@ -205,6 +206,16 @@ def _record(row: dict) -> dict:
         value = row.get(key)
         if isinstance(value, str) and value in categories:
             result[name] = categories[value]
+        elif include_actor_names and (nickname := display_name(value)):
+            prefix = key.removesuffix("Nick")
+            event = {"Open": "opened_at", "Close": "closed_at", "Operation": "operated_at"}[prefix]
+            # Ignore names without a corresponding operation and any echoed login.
+            if event in result and not any(
+                isinstance(account := row.get(field), str)
+                and account.strip().casefold() == nickname.casefold()
+                for field in ("OpenAccount", "CloseAccount", "OperationAccount")
+            ):
+                result[f"{prefix.lower()}_actor_name"] = nickname
     # OGEBreezeRecordModel encodes the last two controls as nibbles of byte 4.
     content = row.get("OperationContent")
     if isinstance(content, str) and re.fullmatch(r"[a-fA-F0-9]{8}", content):
@@ -278,13 +289,19 @@ async def _cloud_report(
         rows = reply[key]
         if rows is None:
             rows = []
-        if not isinstance(rows, list):
+        if not isinstance(rows, list) or len(rows) > PAGE_SIZE:
             raise TypeError
         return {
             "scope": "circuit" if sub else "device",
             "page": data["page"],
             "page_full": len(rows) == PAGE_SIZE,
-            "records": [_record(_checked(row, did, line if sub else 0)) for row in rows],
+            "records": [
+                _record(
+                    _checked(row, did, line if sub else 0),
+                    include_actor_names=data.get("include_actor_names") is True,
+                )
+                for row in rows
+            ],
         }
     except (KeyError, ValueError, TypeError, OverflowError, OSError):
         raise HomeAssistantError(

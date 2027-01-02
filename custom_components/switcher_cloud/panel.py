@@ -42,7 +42,10 @@ def _target(hass: HomeAssistant, entry, key: str, row: dict) -> dict:
     family, _, _ = classify_line(row.get("device_type", ""), line, row.get("line_type", 0))
     if (
         family is Family.UNKNOWN or family != row.get("family")
-        or not row.get("device_pwd") or type(row.get("on")) is not bool
+        or not (row.get("device_pwd") or (
+            row.get("_lan_restored") is True and entry.runtime_data.lan.restored(key, row)
+        ))
+        or type(row.get("on")) is not bool
         or key != str(row["did_int"]) + (f"_L{line}" if line else "")
     ):
         return {}

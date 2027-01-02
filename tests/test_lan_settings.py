@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
@@ -90,10 +91,12 @@ async def test_local_rename_is_confirmed_after_refresh_without_lock_deadlock(pai
     assert co.client.poll.call_count == 2
 
 
-@pytest.mark.parametrize("name", ["A", "מנורה", "X\u00e9"])
+@pytest.mark.parametrize("name", ["A" * 33, "א" * 17, "X\nY", " "])
 async def test_local_name_encoding_rejected_before_connect(paired, name):
     co, api = paired
-    with pytest.raises(HomeAssistantError):
+    from voluptuous import Invalid
+
+    with pytest.raises((HomeAssistantError, Invalid)):
         await rename(co, name)
     lan._observe.assert_not_awaited()
     api.set_device_name.assert_not_awaited()
@@ -169,3 +172,49 @@ async def test_plug_auto_off_cannot_disable_or_change_other_devices(paired, chan
     with pytest.raises(ValueError):
         await lan_api.write(api, {**ROW, **changes}, "plug_auto_off", {"seconds": seconds})
     api.set_auto_shutdown.assert_not_awaited()
+
+
+@pytest.mark.parametrize("name", ["A", "מנורה", "זוית", "Xé", "א" * 16])
+async def test_byte_padded_local_name_is_exactly_32_bytes(paired, name):
+    co, api = paired
+    api._login.return_value = ("00000000", SimpleNamespace(session_id="01020304", successful=True))
+    api._send_packet.return_value = b"ack"
+    co.client.poll.return_value = {"42": {**ROW, "name": name}}
+    assert await rename(co, name) == {"name": name, "verified": True, "transport": "local"}
+    api.set_device_name.assert_not_awaited()
+    api._send_packet.assert_awaited_once()
+    frame = bytes.fromhex(api._send_packet.await_args.args[1])
+    assert len(frame) == 112 and frame[80:] == name.encode().ljust(32, b"\0")
+
+
+@pytest.mark.parametrize("direction", [1, 2, 3, 4])
+async def test_owner_v4_local_orientation(paired, direction):
+    co, api = paired
+    old = 4 if direction == 1 else 1
+    co.data["42"].update(device_type="0317", mounting_direction=old, boiler=True)
+    co.lan.bindings["42"]["model"] = "0317"
+    api._login.return_value = ("00000000", SimpleNamespace(session_id="01020304", successful=True))
+    api._send_packet.return_value = b"ack"
+    lan._observe.side_effect = [{"mounting_direction": old}, {"mounting_direction": direction}]
+    saved = await settings._settings(
+        co, "mounting_direction", {"did": 42, "direction": direction, "confirm": True}
+    )
+    assert saved == {"direction": direction}
+    api._send_packet.assert_awaited_once()
+    data = bytes.fromhex(api._send_packet.await_args.args[1])
+    assert data[80:] == bytes((5, 1, 0, direction))
+    assert len(data) == 84 and int.from_bytes(data[2:4], "little") == 88
+    api.set_auto_shutdown.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reading", [{}, {"mounting_direction": 2}])
+async def test_no_orientation_with_stale_or_missing_data(paired, reading):
+    co, api = paired
+    co.data["42"].update(device_type="0317", mounting_direction=1, boiler=True)
+    co.lan.bindings["42"]["model"] = "0317"
+    lan._observe.return_value = reading
+    with pytest.raises(HomeAssistantError):
+        await settings._settings(
+            co, "mounting_direction", {"did": 42, "direction": 3, "confirm": True}
+        )
+    api._send_packet.assert_not_called()

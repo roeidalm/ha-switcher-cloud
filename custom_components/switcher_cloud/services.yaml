@@ -325,6 +325,10 @@ firmware_info:
 
 get_history:
   fields:
+    include_actor_names:
+      default: false
+      selector:
+        boolean:
     config_entry_id:
       required: true
       selector:
@@ -869,3 +873,31 @@ control_group:
       selector:
         boolean: null
       required: true
+
+get_device_events:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    limit:
+      default: 20
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box
+          step: 1
+
+firmware_inventory:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    check_latest:
+      default: false
+      selector:
+        boolean:

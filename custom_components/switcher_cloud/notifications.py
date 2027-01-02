@@ -35,6 +35,18 @@ SCHEMA = vol.Schema(
 )
 
 
+def _limit(value: object) -> int:
+    if type(value) not in (int, float) or not 1 <= value <= 100 or not float(value).is_integer():
+        raise vol.Invalid("Expected an integer between 1 and 100")
+    return int(value)
+
+
+RECENT_SCHEMA = vol.Schema({
+    vol.Required("config_entry_id"): vol.All(str, vol.Length(min=1)),
+    vol.Optional("limit", default=20): _limit,
+})
+
+
 def read_preferences(client: SwitcherClient, did: int) -> dict[str, bool]:
     raw = checked_request(client, 0x1417, struct.pack("<II", client.uid, did))
     if not raw or len(raw) != 1 + raw[0] * 3:
@@ -77,6 +89,19 @@ def preferences(client: SwitcherClient, data: dict[str, Any]) -> dict[str, bool]
 @callback
 def register_notifications(hass: HomeAssistant) -> None:
     lock = asyncio.Lock()
+
+    async def recent(call: ServiceCall) -> dict:
+        co = coordinator_for(hass, call.data["config_entry_id"])
+        try:
+            return await co.inbox.async_recent_events(call.data["limit"])
+        except StaleSelection as exc:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="stale"
+            ) from exc
+
+    async_register_admin_service(
+        hass, DOMAIN, "get_device_events", recent, RECENT_SCHEMA, SupportsResponse.ONLY
+    )
 
     async def handle(call: ServiceCall) -> dict:
         async with lock:

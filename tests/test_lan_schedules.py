@@ -168,7 +168,7 @@ async def test_accurate_local_creation_with_fresh_limit_and_readback(paired, int
 async def test_shared_local_delete_requires_current_access_and_fresh_read(paired):
     co, api = paired
     co.data["42"]["owner"] = False
-    api.get_schedules.side_effect = [response(row()), response()]
+    api.get_schedules.side_effect = [response(row()), response(row()), response()]
     assert await call(co, **DELETE) == {"verified": True, "transport": "local", "schedules": []}
     assert co.client.get_devices.call_count >= 2
     api.delete_schedule.assert_awaited_once_with("2")
@@ -248,7 +248,7 @@ async def test_no_truncated_delete_id(paired):
 async def test_delete_checks_ui_review_even_if_slot_was_reused(paired, changed):
     co, api = paired
     selected = (await call(co))["schedules"][0]
-    api.get_schedules.side_effect = [response(row(enabled=int(not changed))), response()]
+    api.get_schedules.side_effect = [response(row(enabled=int(not changed))), response(row(enabled=int(not changed))), response()]
     args = schedules.SCHEMA({**BASE, **DELETE, "transport": "local"})
     request = schedules._manage(co, args, reviewed=selected)
     if changed:
@@ -262,7 +262,7 @@ async def test_delete_checks_ui_review_even_if_slot_was_reused(paired, changed):
 
 
 @pytest.mark.parametrize(
-    "problem", ["cap", "unknown", "duplicate", "date", "disabled", "full", "plug"]
+    "problem", ["cap", "unknown", "duplicate", "full", "plug"]
 )
 async def test_reject_unrepresentable_or_unsafe_create(paired, interval, problem):
     co, api = paired
@@ -273,13 +273,6 @@ async def test_reject_unrepresentable_or_unsafe_create(paired, interval, problem
     elif problem == "duplicate":
         start = int(datetime.fromisoformat(interval["start"]).timestamp())
         api.get_schedules.return_value = response(row(start=start))
-    elif problem == "date":
-        for field in ("start", "end"):
-            interval[field] = (
-                datetime.fromisoformat(interval[field]) + timedelta(days=1)
-            ).isoformat()
-    elif problem == "disabled":
-        interval["enabled"] = False
     elif problem == "full":
         api.get_schedules.return_value = response(*(row(i, enabled=0) for i in range(8)))
     else:
@@ -322,11 +315,128 @@ async def test_never_replay_unconfirmed_mutation(paired, issue):
     elif issue == "empty_ack":
         api.delete_schedule.return_value = SwitcherBaseResponse(b"")
     elif issue == "changed":
-        api.get_schedules.side_effect = [response(row(), row(3)), response(), response()]
+        api.get_schedules.side_effect = [response(row(), row(3)), response(row(), row(3)), response(), response()]
     elif issue == "verify_timeout":
-        api.get_schedules.side_effect = [response(row()), TimeoutError(), TimeoutError()]
+        api.get_schedules.side_effect = [response(row()), response(row()), TimeoutError(), TimeoutError()]
     with pytest.raises(HomeAssistantError) as exc:
         await call(co, **DELETE)
     assert "private" not in str(exc.value) and exc.value.translation_key == "lan_uncertain"
     api.delete_schedule.assert_awaited_once_with("2")
     api.create_schedule.assert_not_awaited()
+
+
+def extended(api):
+    api._login.return_value = ("00000000", SimpleNamespace(session_id="01020304", successful=True))
+    api._send_packet.return_value = b"ack"
+
+
+@pytest.mark.parametrize("code", (*BOILERS, "01A8"))
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_future_date_and_enable_bit_preserved(paired, interval, code, enabled):
+    co, api = paired
+    extended(api)
+    co.data["42"].update(device_type=code, boiler=code in BOILERS)
+    co.lan.bindings["42"]["model"] = code
+    start = datetime.fromisoformat(interval["start"]) + timedelta(days=1)
+    stamp = int(start.timestamp())
+    interval.update(start=start.isoformat(), enabled=enabled)
+    if code in BOILERS:
+        interval["end"] = (start + timedelta(minutes=30)).isoformat()
+        entry = row(3, enabled=int(enabled), start=stamp)
+    else:
+        interval.pop("end")
+        interval["value"] = 0
+        entry = schedules.S201.pack(3, int(enabled), 0x82, 0, stamp, 0)
+    api.get_schedules.side_effect = [response(), response(), response(entry)]
+    result = await call(co, **interval)
+    assert result["verified"] is True and result["schedules"][0]["enabled"] is enabled
+    assert result["schedules"][0]["start"] == start.isoformat()
+    api._send_packet.assert_awaited_once()
+    frame = bytes.fromhex(api._send_packet.await_args.args[1])
+    assert frame[80:] == b"\x03\x0c\x00\xff" + entry[1:12]
+    api.create_schedule.assert_not_awaited()
+    api.delete_schedule.assert_not_awaited()
+
+
+@pytest.mark.parametrize("code", (*BOILERS, "01A8"))
+@pytest.mark.parametrize("tid", [0, 2])
+async def test_update_in_place_preserves_other_slots(paired, code, tid):
+    co, api = paired
+    extended(api)
+    co.data["42"].update(device_type=code, boiler=code in BOILERS)
+    co.lan.bindings["42"]["model"] = code
+    old, change = (
+        (row(tid), row(tid, enabled=0)) if code in BOILERS else
+        tuple(schedules.S201.pack(tid, flag, 0x82, 1, 1893456000, 0) for flag in (1, 0))
+    )
+    api.get_schedules.side_effect = [response(old, row(3)), response(old, row(3)), response(change, row(3))]
+    result = await call(co, action="update", timer_id=tid, enabled=False, confirm=True)
+    assert result["verified"] and not result["schedules"][0]["enabled"]
+    api._send_packet.assert_awaited_once()
+    frame = bytes.fromhex(api._send_packet.await_args.args[1])
+    assert frame[80:] == b"\x07\x0c\x00" + change[:12]
+    api.create_schedule.assert_not_awaited()
+    api.delete_schedule.assert_not_awaited()
+
+
+@pytest.mark.parametrize("issue", ["stale", "cap", "same", "other", "moved", "expired", "auth"])
+async def test_update_fails_closed_on_stale_review_or_unexpected_change(paired, issue):
+    co, api = paired
+    extended(api)
+    args = schedules.SCHEMA({
+        **BASE, "transport": "local", "action": "update", "timer_id": 2,
+        "enabled": issue != "same", "confirm": True,
+    })
+    old = row(enabled=0)
+    reviewed = schedules._parse(schedules.Family.PLUG, response(old).unparsed_response[40:-4])[0].public()
+    if issue == "stale":
+        reviewed["enabled"] = True
+    elif issue == "cap":
+        lan._observe.return_value = {"auto_shutdown_s": 600}
+    elif issue == "expired":
+        async def change_config():
+            co.lan.bindings.clear()
+            return "00000000", SimpleNamespace(session_id="01020304", successful=True)
+
+        api._login.side_effect = change_config
+    elif issue == "auth":
+        api._login.return_value = ("00000000", SimpleNamespace(successful=False))
+    after = response(row(4), row(3, days=2)) if issue == "moved" else response(row(), row(3, enabled=0, days=2))
+    api.get_schedules.side_effect = [response(old, row(3, days=2)), response(old, row(3, days=2)), after, after]
+    with pytest.raises(HomeAssistantError):
+        await schedules._manage(co, args, reviewed=reviewed)
+    assert api._send_packet.await_count == int(issue in ("other", "moved"))
+    api.create_schedule.assert_not_awaited()
+    api.delete_schedule.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reused", [False, True])
+async def test_create_with_slot_zero_already_in_use(paired, interval, reused):
+    co, api = paired
+    extended(api)
+    interval["enabled"] = False
+    existing = row(0)
+    stamp = int(datetime.fromisoformat(interval["start"]).timestamp())
+    new = row(0 if reused else 1, start=stamp, enabled=0)
+    after = response(new) if reused else response(existing, new)
+    api.get_schedules.side_effect = [response(existing), response(existing), after, after]
+    if reused:
+        with pytest.raises(HomeAssistantError) as exc:
+            await call(co, **interval)
+        assert exc.value.translation_key == "lan_uncertain"
+    else:
+        result = await call(co, **interval)
+        assert result["verified"] and len(result["schedules"]) == 2
+    api._send_packet.assert_awaited_once()
+    assert bytes.fromhex(api._send_packet.await_args.args[1])[80:84] == b"\x03\x0c\x00\xff"
+    api.delete_schedule.assert_not_awaited()
+
+
+async def test_slot_replaced_during_preflight_is_never_deleted(paired):
+    co, api = paired
+    api.get_schedules.side_effect = [response(row()), response(row(enabled=0))]
+    with pytest.raises(HomeAssistantError) as error:
+        await call(co, **DELETE)
+    assert error.value.translation_key == "stale"
+    api.delete_schedule.assert_not_awaited()
+    api._send_packet.assert_not_called()

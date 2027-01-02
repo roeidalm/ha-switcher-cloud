@@ -282,7 +282,7 @@ async def test_change_local_mode_with_confirmed_saved_route(hass, account, disco
     assert FOUND["host"] not in str(fields(picker))
     step = await flow.async_configure(fid, {"device": did, "mode": mode, "reuse": True})
     assert step["step_id"] == "lan_reuse"
-    assert set(fields(step)) == {"mode", "confirm"}
+    assert set(fields(step)) == ({"mode", "confirm", "cold_start"} if did == "13" else {"mode", "confirm"})
     assert fields(step)["mode"]["default"] == mode
     assert fields(step)["confirm"]["default"] is False
     for key in ("host", "device_id"):

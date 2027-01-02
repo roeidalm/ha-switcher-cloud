@@ -110,9 +110,12 @@ class LanSteps:
         return self.async_create_entry(title="", data=options)
 
     def _lan_picker(self, devices: dict, errors: dict | None = None) -> ConfigFlowResult:
-        self._lan_targets = {key: _identity(row) for key, row in devices.items()}
         routes = self.config_entry.options.get("lan", {})
         self._lan_routes = deepcopy(routes)
+        if match := getattr(self, "_matched", None):
+            devices = {k: v for k, v in devices.items() if k == match[0]}
+            routes = {k: v for k, v in routes.items() if k == match[0]}
+        self._lan_targets = {key: _identity(row) for key, row in devices.items()}
         labels = {}
         for key, row in devices.items():
             marker = "○"
@@ -145,6 +148,11 @@ class LanSteps:
             return self._lan_picker(devices)
 
         self._lan_did = user_input["device"]
+        if (match := getattr(self, "_matched", None)) and (
+            self._lan_did != match[0] or not entry.runtime_data.last_update_success
+            or not entry.runtime_data.lan.cloud_available or self._match_label() != match
+        ):
+            return self.async_abort(reason="stale")
         self._lan_mode = user_input["mode"]
         self._lan_found = None
         if self._lan_changed():

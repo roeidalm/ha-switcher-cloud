@@ -18,6 +18,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import CONF_HTTP_REPORTS, CONF_TARIFF, DOMAIN
+from .local_reports import display_name
 
 _SERVICES = ["get_history", "get_cost_report", "get_monthly_costs", "firmware_info"]
 
@@ -58,12 +59,14 @@ def _duration(seconds: float) -> str:
 
 
 def _record(row: dict, he: bool = False) -> str:
-    """Only fixed labels and measurements may reach the Markdown UI."""
+    """Render only fixed labels, measurements and validated display names."""
     if "changed_at" in row:
         state = re.sub(r"[^a-zA-Z0-9 -]", " ", row["state"])[:32]
         line = f"{_time(row['changed_at'])} · {state}"
         if row.get("actor") == "ha_user":
             line += " · " + _SOURCES["ha_user"][he]
+            if name := display_name(row.get("actor_name")):
+                line += f" · {name}"
     else:
         values = []
         for field, prefix, label in (
@@ -77,6 +80,8 @@ def _record(row: dict, he: bool = False) -> str:
             value = f"{_time(row[field])} {label}".strip()
             if kind in _SOURCES:
                 value += " · " + _SOURCES[kind][he]
+            if name := display_name(row.get(f"{prefix}_actor_name")):
+                value += f" · {name}"
             values.append(value)
         line = " → ".join(values)
         if "opening_seconds" in row:
@@ -241,6 +246,7 @@ class ReportSteps:
             }
             if self._service == "get_history":
                 fields[vol.Required("page", default=1)] = _number(1, 10000, 1)
+                fields[vol.Optional("include_actor_names", default=False)] = bool
             elif self._source == "home_assistant":
                 tariff = self.config_entry.options.get(CONF_TARIFF, vol.UNDEFINED)
                 fields[vol.Required("tariff_ils_per_kwh", default=tariff)] = _number(0, 1000, "any")

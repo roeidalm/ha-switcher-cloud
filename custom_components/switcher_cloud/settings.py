@@ -225,8 +225,6 @@ async def _settings(co: SwitcherCloudCoordinator, service: str, data: Mapping[st
             # Never use this value for a boiler or a heater.
             desired = (value * 60 or 108000) if plug else value
             if desired != current:
-                if not plug and st.get("control_mode") == "local":
-                    raise _invalid("lan_failed")
                 pwd = st["device_pwd"]
                 if not 0 < len(pwd.encode()) <= 32:
                     raise _invalid("settings_target")

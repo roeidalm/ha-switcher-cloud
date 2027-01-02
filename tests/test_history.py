@@ -457,3 +457,91 @@ def test_ha_context_labels_exclude_the_user_identifier():
     assert result["records"][0]["actor"] == "ha_user"
     assert "משתמש במערכת" in reports_ui._record(result["records"][0], he=True)
     assert local_reports._actor(State("switch.boiler", "off")) == {}
+
+
+@pytest.mark.parametrize("code", PRODUCTS)
+async def test_history_display_names_per_request_all_families(hass, account, code):
+    """Only the selected report may reveal a vendor-provided display name."""
+    for i, kind in enumerate(PANEL_LINES.get(code, (0,))):
+        line = i + 1 if kind else 0
+        account.client.get_devices.return_value = [
+            {"DID": 7, "DeviceType": code, "LineType": kind, "LineNo": line}
+        ]
+        names = {"DID": 7, "LineNo": line, "OpenUID": 88001, "OperationUID": 90001,
+                 "OpenAccount": "private@example.test", "OpenHeadImgUrl": "https://private.test"}
+        if code == "0E01":
+            names.update(OperationTime=1743152400, OperationNick="בודק", OperationType=2)
+            expected = {"operation_actor_name": "בודק"}
+        else:
+            names.update(OpenTime=1743152400, CloseTime=1743153000, OpenNick="בודק", CloseNick="Example")
+            expected = {"open_actor_name": "בודק", "close_actor_name": "Example"}
+        key = "Rows" if (code in {"0E01", "0C01", "0C02"} or kind == 12) else "ControlRecordList"
+        account.post.return_value = {key: [names]}
+        detailed = await call(hass, line_no=line, include_actor_names=True)
+        assert "include_actor_names" not in account.post.await_args.args[2]
+        record = detailed["records"][0]
+        assert expected.items() <= record.items()
+        assert all(part not in str(detailed) for part in ("private", "88001", "90001", "UID"))
+        assert "בודק" in reports_ui._record(record, he=True)
+        minimal = await call(hass, line_no=line)
+        assert "בודק" not in str(minimal) and "Example" not in str(minimal)
+
+
+@pytest.mark.parametrize("name", [
+    "", "123456789", "Account", "Manual", "AutoShutdown", "Schedule", "https://private.example",
+    "[link](untrusted)", "<script>", "text\nnext", "test@example.test", "א\u202eב", "a" * 65,
+    True, 32, ["private"], {"private": 1}, "  ", "null",
+])
+def test_display_name_redaction(name):
+    result = history._record({
+        "OpenTime": 1743152400, "OpenAccount": "account", "OpenNick": name,
+        "CloseNick": "orphan",
+    }, include_actor_names=True)
+    assert not any(key.endswith("actor_name") for key in result)
+    result["open_actor_name"] = "<script>"
+    assert "<script>" not in reports_ui._record(result)
+
+
+async def test_name_disclosure_admin_only_and_strict_opt_in(hass, account):
+    user = MockUser().add_to_hass(hass)
+    with pytest.raises(Unauthorized):
+        await call(hass, context=Context(user_id=user.id), include_actor_names=True)
+    with pytest.raises(vol.Invalid):
+        await call(hass, include_actor_names="true")
+    with pytest.raises(vol.Invalid):
+        await call(hass, "get_cost_report", include_actor_names=True)
+    account.client.get_devices.assert_not_called()
+    account.post.assert_not_called()
+
+
+async def test_named_history_uses_real_recorder_context_only_on_exact_entity_and_time(
+    recorder_mock, hass, account
+):
+    """HA's history provider returns LazyState with empty context by default."""
+    from pytest_homeassistant_custom_component.components.recorder.common import (
+        async_wait_recording_done,
+    )
+
+    entry = MockConfigEntry(domain=DOMAIN, entry_id="test")
+    entry.add_to_hass(hass)
+    target = er.async_get(hass).async_get_or_create(
+        "switch", DOMAIN, f"{DOMAIN}_7_power", suggested_object_id="kitchen", config_entry=entry
+    )
+    actor = MockUser(name="Alex Example").add_to_hass(hass)
+    other = MockUser(name="Hidden Person").add_to_hass(hass)
+    system = MockUser(name="System Person", system_generated=True).add_to_hass(hass)
+    absent = MockUser(name="Gone", is_active=False).add_to_hass(hass)
+    hass.states.async_set("switch.other", "on", context=Context(user_id=other.id))
+    hass.states.async_set(target.entity_id, "on", context=Context(user_id=actor.id))
+    hass.states.async_set(target.entity_id, "off", context=Context(user_id=system.id))
+    hass.states.async_set(target.entity_id, "on", context=Context(user_id=absent.id))
+    hass.states.async_set(target.entity_id, "off")
+    await async_wait_recording_done(hass)
+    basic = await call(hass, source="home_assistant")
+    assert not any("actor_name" in row for row in basic["records"])
+    named = await call(hass, source="home_assistant", include_actor_names=True)
+    assert [row.get("actor_name") for row in named["records"]] == [None, None, None, actor.name]
+    assert actor.name in reports_ui._record(named["records"][-1])
+    assert all(value not in str(named) for value in (actor.id, other.name, system.name, absent.name))
+    account.client.get_devices.assert_not_called()
+    account.post.assert_not_called()

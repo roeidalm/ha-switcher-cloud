@@ -27,15 +27,22 @@ from .account import (
 )
 from .account_ui import AccountSteps, local_time
 from .api import SwitcherApiError, SwitcherAuthError
+from .assistants_ui import AssistantSteps
+from .breeze_ui import BreezeSteps
 from .const import CONF_HTTP_REPORTS, CONF_TARIFF
 from .event_ui import EventSteps
 from .inbox import RelatedDecision, SavedOnly
 from .lan_ui import LanSteps
+from .onboarding import OnboardingSteps
+from .owner_ui import OwnerSteps
 from .reports_ui import ReportSteps, _number
 from .schedule_ui import ScheduleSteps
 
 
-class ManagementFlow(AccountSteps, EventSteps, LanSteps, ReportSteps, ScheduleSteps, OptionsFlow):
+class ManagementFlow(
+    AccountSteps, AssistantSteps, BreezeSteps, EventSteps, LanSteps, OnboardingSteps, OwnerSteps,
+    ReportSteps, ScheduleSteps, OptionsFlow,
+):
     """Keep transient user lists and invitations in memory during the flow only."""
 
     _offers: dict[str, Invitation]
@@ -61,7 +68,8 @@ class ManagementFlow(AccountSteps, EventSteps, LanSteps, ReportSteps, ScheduleSt
             step_id="init",
             menu_options=[
                 "inventory", "lan", "inbox", "inbox_status", "browse", "sharing", "leave_shared",
-                "nickname", "schedule_devices", "event_options", "reports",
+                "nickname", "schedule_devices", "event_options", "reports", "breeze_match",
+                "label", "onwall_listen", "assistants", "owner_device",
             ],
         )
 

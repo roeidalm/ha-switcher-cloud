@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import unicodedata
 from bisect import bisect_left
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -127,6 +128,21 @@ def _days(
     return days
 
 
+def display_name(value: object) -> str | None:
+    """Allow short names only. Never echo account addresses, markup or bidi controls."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 64:
+        return None
+    name = unicodedata.normalize("NFC", value).strip(" ")
+    if not name or not name[0].isalpha() or name.casefold() in {"unknown", "null", "none"}:
+        return None
+    if any(
+        not (c.isalpha() or unicodedata.category(c) == "Mn" or c in " -'’")
+        for c in name
+    ):
+        return None
+    return name
+
+
 def _actor(state: State) -> dict:
     """Reveal only the kind of initiator when HA has retained reliable context."""
     context = getattr(state, "context", None)
@@ -169,7 +185,9 @@ def _runs(states: Sequence[State], start: datetime, stop: datetime) -> dict:
     }
 
 
-def _records(states: Sequence[State], page: int, size: int) -> dict:
+def _records(
+    states: Sequence[State], page: int, size: int, *, preserve_timestamp: bool = False
+) -> dict:
     fields = ("current_position", "temperature", "fan_mode", "swing_mode", "hvac_action")
     changes = []
     previous = None
@@ -181,10 +199,12 @@ def _records(states: Sequence[State], page: int, size: int) -> dict:
                 row[key] = value
         if row != previous:
             previous = row
-            changes.append({
-                "changed_at": dt_util.as_local(state.last_updated).isoformat(),
-                **row, **_actor(state),
-            })
+            record = {"changed_at": dt_util.as_local(state.last_updated).isoformat(),
+                      **row, **_actor(state)}
+            if preserve_timestamp:
+                # The ISO display time loses sub-microsecond Recorder precision.
+                record["_stamp"] = state.last_updated_timestamp
+            changes.append(record)
     changes.reverse()
     records = changes[(page - 1) * size : page * size]
     return {"page": page, "page_full": len(records) == size, "records": records}
@@ -238,7 +258,10 @@ def _read(
             )
         return usage
     if not runs:
-        return _records(states, data["page"], page_size)
+        return _records(
+            states, data["page"], page_size,
+            preserve_timestamp=data.get("include_actor_names") is True,
+        )
     # Recorder can insert an initial boundary sample. It is a baseline,
     # not evidence of a transition at the start of the selected period.
     first = 1 if states and states[0].last_updated <= start else 0
@@ -246,6 +269,64 @@ def _read(
     if states and entity_id.startswith(("switch.", "light.")):
         result["activity"] = _runs(states, start, stop)
     return result
+
+
+def _recorder_users(
+    hass: HomeAssistant, entity_id: str, keys: list[tuple[float, str]]
+) -> dict[int, str]:
+    """Resolve only exact states on the selected page. LazyState omits user context."""
+    if not keys:
+        return {}
+    from homeassistant.components.recorder.db_schema import States, StatesMeta
+    from homeassistant.components.recorder.util import session_scope
+    from sqlalchemy import select
+
+    stmt = (
+        select(States.last_updated_ts, States.state, States.context_user_id_bin)
+        .join(StatesMeta, States.metadata_id == StatesMeta.metadata_id)
+        .where(
+            StatesMeta.entity_id == entity_id,
+            States.last_updated_ts.in_([stamp for stamp, _ in keys]),
+        )
+        .limit(2 * len(keys) + 1)
+    )
+    with session_scope(hass=hass, read_only=True) as session:
+        records = session.execute(stmt).all()
+    if len(records) > 2 * len(keys):
+        return {}
+    # Even two rows with the same name or user ID leave attribution ambiguous.
+    found = {}
+    for stamp, state, identity in records:
+        key = (stamp, state)
+        if key in found or not isinstance(identity, bytes) or len(identity) != 16:
+            found[key] = None
+        else:
+            found[key] = identity.hex()
+    return {index: uid for index, key in enumerate(keys) if (uid := found.get(key))}
+
+
+async def _annotate_users(hass: HomeAssistant, entity_id: str, rows: list[dict]) -> None:
+    """Look up active users on the event loop. Never put a user ID in the report."""
+    if not rows:
+        return
+    from sqlalchemy.exc import SQLAlchemyError
+
+    keys = [(row.pop("_stamp"), row["state"]) for row in rows]
+    try:
+        links = await get_instance(hass).async_add_executor_job(
+            _recorder_users, hass, entity_id, keys
+        )
+    except (ImportError, AttributeError, SQLAlchemyError):
+        # Older Recorder installations can lack the optional context column.
+        return
+    names = {}
+    for uid in set(links.values()):
+        user = await hass.auth.async_get_user(uid)
+        if user and user.is_active and not user.system_generated:
+            names[uid] = display_name(user.name)
+    for index, uid in links.items():
+        if name := names.get(uid):
+            rows[index].update(actor="ha_user", actor_name=name)
 
 
 async def local_report(
@@ -276,4 +357,8 @@ async def local_report(
     result = await get_instance(hass).async_add_executor_job(
         _read, hass, entity_id, start, stop, data, page_size, monthly, daily, relay, runs
     )
+    if data.get("include_actor_names") is True and not runs and "records" in result:
+        await _annotate_users(hass, entity_id, result["records"])
+        if _entity(hass, co, data, False) != entity_id:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="history_device")
     return {"entity_id": entity_id, "scope": "entity", **result}

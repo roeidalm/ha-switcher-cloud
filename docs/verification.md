@@ -33,7 +33,7 @@ A native REA decompiler was unavailable. The supplementary observations below us
 | Message notifications | `NVRemoteAnalyzeManager.dataParser0x1402` at `0x1001bbd78` acknowledges a notification with the original serial, then reads the count at body offset 4. | The `switcher_cloud_inbox_changed` event carries the entry ID and count. An alert can refer to messages other than invitations. A transport receipt never sends a sharing decision. |
 | Report transport | `WriteModel` at `0x10010047c` reads two arrays of 16-bit values after offset 80. The handler at `0x100100da4` uses field 0x0706 for the current web session. `HttpManager` selects JSON for V35 and form encoding for other POSTs. | Authenticated report requests require explicit opt-in to HTTP. Session tokens are transient and are discarded on disconnect. See [history](history.md) for local estimates and protocol tests. |
 | Firmware and settings | The ILRegion directory returned the PAPI and PAPIMDS services. Only fixed endpoints are used. [Firmware](firmware.md) and [settings](settings.md) document model coverage and addresses. | The four public version checks succeeded with an isolated HA 2026.12.2 instance. Both HTTP hosts reset TLS connections from the target machine. No firmware image was fetched. |
-| App parity | Cloud operations apply to devices already connected by their owner. The [app listing](https://apps.apple.com/il/app/switcher-smart-home/id1205879692) and local resources do not establish a complete premium feature list. | Initial Wi-Fi provisioning, remote learning, owner reset, firmware installation, billing and subscriptions remain outside the implementation. Device-specific controls and vendor reports depend on the account's entitlements. No subscription is granted or modified. |
+| App parity | Cloud operations apply to devices already connected by their owner. The [app listing](https://apps.apple.com/il/app/switcher-smart-home/id1205879692) and local resources do not establish a complete premium feature list. | Initial Wi-Fi provisioning, direct IR capture, firmware installation, billing and subscriptions remain outside the implementation. Device-specific controls and vendor reports depend on the account's entitlements. No subscription is granted or modified. |
 
 Additional static evidence for 1.5 includes REA captures `ev_926dbb1415c1944202ff6c56a188b96f1544ddeec1c0d7d0e54ea9e8eb09fcb1` (setting requests), `ev_7ccb267bf9c3a265dcb3fd8a3e76a9f0c3134a35c7b39de39b367bab743d315d` and `ev_a50927611a51ff566d0b68dad0ba2007cc00934b28a488fe38c0a5e710c9ef08` (mode selection), and `ev_8d344302d79f27f5988426fa8f995c99cd6a6c756c1435e686b9a7f9c8ea799f` (S216 routing). A local route in the app does not establish an interoperable driver. See the [coverage matrix](coverage.md).
 
@@ -74,3 +74,15 @@ The switch state follows reported values. A transient `pending_target` attribute
 2. Wait for a successful device refresh. Match the name, model, online state and existing state to the expected apartment device.
 3. Read schedules without making changes. If authorized to operate the device and it is safe, use its ordinary controls and independently check the physical result. No live physical switching is part of the test suite.
 4. If a write times out, check the current state before deciding whether to retry. A late acknowledgment or stale snapshot is possible.
+
+
+## 1.6 static review
+
+The supplemental REA observations use the same iOS 2.59 artifact. The app was not launched. No credentials, real device data or firmware images are required for these tests.
+
+| Area | Evidence | Verification limit |
+|---|---|---|
+| Owner reset and release | `ev_489845415b2ce11e2d497a384b90ec06fca1a8f6640ee0fb057239b6bdad2426` and `ev_905fb7a479e5195564b71445c345d6d6580e743d8960d258ab6b8da2381e394f` | The two owner confirmations are independent, simulated cloud operations. Physical reset requires on-site verification. |
+| Device label and UDP layout | `ev_90a41127a388c827b2de5b253ce8c75bc207cac0662ebb38e99e2b8a95d0f662` | Local diagnostic decoding accepts only the expected frame, model and MAC. Real S216 frames and routing remain unverified. |
+| V4 orientation | `ev_660a9adff6c2778ea8aa8f93562d1fcf2b092d10364dfc428bab6c8daf3980b0` and S201 direction request at `0x1000ab3d0` | Paired, owner-only V4 with a valid local direction field. The existing S201 transport and directional readback were tested in simulation. |
+| Firmware | `ev_98c07ec63cc801354b987612c5682c2cfe5710d418413744a6d7d4b7c14cf35a` | The app's local transfer is distinct from the public catalog. The integration only checks version metadata. |

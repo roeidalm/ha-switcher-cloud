@@ -6,9 +6,11 @@ An acknowledgment alone never establishes that the requested change took effect.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import timedelta
 
-from aioswitcher.api import Command, SwitcherApi
+from aioswitcher.api import Command, SwitcherApi, packets
+from aioswitcher.api.messages import SwitcherBaseResponse
 from aioswitcher.api.remotes import SwitcherBreezeRemote
 from aioswitcher.device import (
     DeviceState,
@@ -39,6 +41,82 @@ _BREEZE_FIELDS = {
     "fan_level": ThermostatFanLevel,
     "swing": ThermostatSwing,
 }
+
+
+async def s201_extra(
+    api: SwitcherApi, device_id: str, check: Callable[[], object], *,
+    name: str | None = None, timer: bytes | None = None, update: bool = False,
+) -> SwitcherBaseResponse:
+    """Extend only the S201 fields omitted by the library's convenience methods.
+
+    Reuse the stock 6.8/6.9 session, framing and transport. Reject changed
+    templates or incompatible libraries before handing off a mutation.
+    """
+    if not re.fullmatch("[0-9a-fA-F]{6}", device_id):
+        raise ValueError("Invalid local device ID")
+    if name is not None and timer is None and not update:
+        raw = name.encode("utf-8")
+        if not name.isprintable() or not 1 <= len(raw) <= 32 or name != name.strip():
+            raise ValueError("Invalid device name")
+        template = packets.UPDATE_DEVICE_NAME_PACKET
+        label = "set name"
+        payload = raw.ljust(32, b"\0")
+        suffix = b""
+        size = 112
+    elif name is None and isinstance(timer, bytes) and len(timer) == 12:
+        # The stock create template fixes timer ID to FF (allocate a slot).
+        # In-place update changes the operation and uses the existing ID.
+        if timer[1] > 1 or timer[2] & 1 or timer[3] > 1 or (
+            timer[0] > 9 if update else timer[0] != 255
+        ):
+            raise ValueError("Invalid S201 timer")
+        template = packets.CREATE_SCHEDULE_PACKET
+        label = "update schedule" if update else "create schedule"
+        payload = timer[1:]
+        suffix = bytes((3, 12, 0, 255))
+        size = 95
+    else:
+        raise ValueError("Invalid S201 operation")
+    if not callable(getattr(api, "_login", None)) or not callable(getattr(api, "_send_packet", None)):
+        raise RuntimeError("Unsupported LAN library")
+    timestamp, session = await api._login()
+    if not session.successful:
+        raise RuntimeError("No local session")
+    frame = bytes.fromhex(template.format(session.session_id, timestamp, device_id, payload.hex()))
+    if (
+        len(frame) != size or frame[:2] != b"\xfe\xf0"
+        or int.from_bytes(frame[2:4], "little") != size + 4
+        or frame[80:] != suffix + payload
+    ):
+        raise ValueError("Incompatible S201 template")
+    if update:
+        frame = frame[:80] + bytes((7, 12, 0)) + timer
+    check()
+    return SwitcherBaseResponse(await api._send_packet(label, frame.hex()))
+
+
+async def set_direction(api, st, device_id, args, check):
+    """Use the S201 control envelope only after validating its complete parameter tail."""
+    if not can_write(st, "mounting_direction", args) or not re.fullmatch("[0-9a-fA-F]{6}", device_id):
+        raise ValueError("Invalid V4 direction")
+    if not callable(getattr(api, "_login", None)) or not callable(getattr(api, "_send_packet", None)):
+        raise RuntimeError("Unsupported LAN library")
+    timestamp, session = await api._login()
+    if not session.successful:
+        raise RuntimeError("No local session")
+    control = bytes.fromhex(packets.SET_AUTO_OFF_SET_PACKET.format(
+        session.session_id, timestamp, device_id, "00000000"
+    ))
+    if (
+        len(control) != 87 or control[:8] != bytes.fromhex("fef05b0002320102")
+        or control[80:] != bytes((4, 4, 0, 0, 0, 0, 0))
+    ):
+        raise ValueError("Unexpected S201 control header")
+    # Sub-operation 5 carries exactly one direction byte. Never submit the template.
+    frame = control[:2] + (88).to_bytes(2, "little") + control[4:80] + bytes((5, 1, 0, args["direction"]))
+    check()
+    if not SwitcherBaseResponse(await api._send_packet("set direction", frame.hex())).successful:
+        raise ValueError("Direction response missing")
 
 
 def model_for(st: dict) -> LanModel | None:
@@ -122,6 +200,12 @@ def can_write(st: dict, op: str, args: dict) -> bool:
             and args.keys() == {"seconds"} and type(seconds) is int
             and seconds % 60 == 0 and auto_shutdown_valid(family, seconds)
         )
+    if op == "mounting_direction":
+        return (
+            family is Family.PLUG and code.upper() == "0317" and st.get("owner") is True
+            and args.keys() == {"direction"} and type(args["direction"]) is int
+            and 1 <= args["direction"] <= 4
+        )
     if op == "plug_auto_off":
         # The Power Plug's unlimited setting exceeds the library's range.
         seconds = args.get("seconds")
@@ -191,6 +275,9 @@ def _power_state(response, st: dict) -> dict:
         "autoclosing": limit,
         "isdelay": None,  # LAN does not expose a reliable delay-mode flag.
     }
+    if st["device_type"].upper() == "0317" and len(raw) == 107 and raw[101] in range(1, 5):
+        # S201 status begins at byte 75. Direction is at offset 26.
+        data["mounting_direction"] = raw[101]
     if is_timed(st["device_type"]):
         data["auto_shutdown_s"] = limit
     return data

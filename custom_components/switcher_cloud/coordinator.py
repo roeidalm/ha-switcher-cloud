@@ -239,6 +239,15 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key="command_failed",
                                  translation_placeholders={"error": str(err)}) from err
 
+    def _control_target(self, row: dict) -> tuple:
+        """Snapshot identity and route independently of a mutable account row."""
+        fields = (
+            "did_int", "family", "line_type", "device_pwd", "dmac", "device_type",
+            "line_no", "remote_id", "owner", "_lan_restored", "control_mode",
+        )
+        binding = self.lan.bindings.get(str(row.get("did_int")))
+        return tuple(row.get(field) for field in fields), dict(binding) if binding else None
+
     async def async_set_switch(self, did: str, on: bool, gang: int | None = None,
                                run_seconds: int = 0, context: Context | None = None) -> None:
         """Send on/off for the device's family, then poll until the device
@@ -247,13 +256,15 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
         `run_seconds` > 0 = timed run (boost): the device turns itself off after
         that many seconds (S216/bath heater isdelay/delayTime; plug isdelay).
         `context` is the HA context of the calling service, see command_context."""
-        self.require_device(did, allow_restored=True)
+        target = self._control_target(self.require_device(did, allow_restored=True))
         key = (did, gang or 0)
         self._pending_commands[key] = token = object()
         self.pending[key] = on
         self.async_update_listeners()
         try:
             async with self._command_locks.setdefault(did, asyncio.Lock()):
+                if target != self._control_target(self.require_device(did, allow_restored=True)):
+                    raise HomeAssistantError(translation_domain=DOMAIN, translation_key="stale")
                 if context is not None:
                     self.command_context[did] = (context, time.monotonic(), key[1], on)
                 try:
@@ -417,6 +428,15 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
         async with self._command_locks.setdefault(key, asyncio.Lock()):
             self._check_setup(key, before, cloud=False)
             if (
+                before["device_type"] == "0317"
+                and field == "mounting_direction"
+                and await self.lan.attempt(
+                    key, before, field, {"direction": expected},
+                    lambda _old, cur, _at: cur.get(field) == expected,
+                )
+            ):
+                return
+            if (
                 before["device_type"] == "01A8"
                 and field == "autoclosing"
                 and await self.lan.attempt(
@@ -439,22 +459,23 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
                 self.client.send_control, body, before["did_int"]
             )
 
-    async def async_control(self, did: str, body: bytes,
+    async def async_control(self, did: str, body: bytes | None,
                             done: Callable[[dict[str, Any]], bool] | None = None, *,
                             relation_did: int | None = None,
                             local: tuple[str, dict] | None = None,
                             setup_state: dict | None = None) -> None:
         """Generic control (covers, lights): send + confirm via `done(state)`."""
-        before = self.require_device(did)
+        local_only = body is None and local is not None and done is not None and setup_state is None
+        target = self._control_target(self.require_device(did, allow_restored=local_only))
         async with self._command_locks.setdefault(did, asyncio.Lock()):
-            st = self.require_device(did)
+            st = self.require_device(did, allow_restored=local_only)
+            if body is None and (not local_only or not self.lan.restored(did, st)):
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="lan_failed")
             if setup_state is not None:
                 self._check_setup(did, setup_state, shutter=True)
-            # The caller built the command using the pre-lock device row.
-            for field in ("did_int", "family", "line_type", "device_pwd"):
-                if st.get(field) != before.get(field):
-                    raise HomeAssistantError(translation_domain=DOMAIN,
-                                             translation_key="device_unavailable")
+            # The caller built this command using the pre-lock device row.
+            if self._control_target(st) != target:
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="device_unavailable")
             if relation_did is not None and relation_did != st["did_int"]:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="device_unavailable")
             if local is not None and done is not None:
@@ -472,6 +493,8 @@ class SwitcherCloudCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]])
                 if await self.lan.attempt(did, st, op, args, confirmed):
                     return
             elif st.get("control_mode") == "local" or not self.lan.cloud_available:
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="lan_failed")
+            if body is None:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="lan_failed")
             await self._send_and_confirm(did, body, done, relation_did=relation_did)
 

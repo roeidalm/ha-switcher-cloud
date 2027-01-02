@@ -132,13 +132,13 @@ class LanRouter:
         model = lan_api.model_for(st)
         binding = self.bindings.get(key)
         # aioswitcher 6.8/6.9 pad names by character count, not UTF-8 byte count.
-        # Do not send a malformed frame or silently truncate non-ASCII names.
+        # Route multi-byte or single-character names through a byte-counted field.
         if (
             st.get("owner") is not True or key != str(st["did_int"])
             or model is None or model.protocol_type != 1
             or not binding or not _bound(st, binding)
-            or not isinstance(name, str) or not name.isascii() or not name.isprintable()
-            or not 2 <= len(name) <= 32 or name != name.strip()
+            or not isinstance(name, str) or not name.isprintable()
+            or not 1 <= len(name.encode()) <= 32 or name != name.strip()
         ):
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="settings_target")
         cfg = dict(binding)
@@ -164,7 +164,10 @@ class LanRouter:
                     if check().get("name") != st.get("name"):
                         raise _error()
                     sent = True
-                    response = await api.set_device_name(name)
+                    if name.isascii() and len(name) >= 2:
+                        response = await api.set_device_name(name)
+                    else:
+                        response = await lan_api.s201_extra(api, cfg["device_id"], check, name=name)
                     if getattr(response, "successful", False) is not True:
                         raise RuntimeError("Missing local rename acknowledgement")
             except _LAN_ERRORS:
@@ -288,7 +291,8 @@ class LanRouter:
     ) -> bool:
         """Return False only if cloud routing is safe and explicitly allowed."""
         if st.get("_lan_restored") and (
-            op != "power" or not self.restored(key, st)
+            op not in ("power", "position", "stop", "lock", "breeze")
+            or not self.restored(key, st)
         ):
             raise _error()
         cfg = self.bindings.get(str(st["did_int"]))
@@ -337,6 +341,12 @@ class LanRouter:
                         translation_domain=DOMAIN, translation_key="timer_limit",
                         translation_placeholders={"seconds": str(limit)},
                     )
+            if op == "mounting_direction":
+                if "mounting_direction" not in fresh:
+                    return fallback()
+                if fresh["mounting_direction"] != st.get("mounting_direction"):
+                    self._publish(key, before, fresh)
+                    raise _error()
             if op == "breeze" and any(
                 before.get(k) != st.get(k)
                 for k in ("on", "mode", "fan", "target_temp", "swing", "remote_id")
@@ -350,7 +360,10 @@ class LanRouter:
                 async with asyncio.timeout(WRITE_TIMEOUT), _connection(st, cfg) as api:
                     check()
                     attempted = True
-                    await lan_api.write(api, before, op, args)
+                    if op == "mounting_direction":
+                        await lan_api.set_direction(api, before, cfg["device_id"], args, check)
+                    else:
+                        await lan_api.write(api, before, op, args)
             except OSError:
                 if not attempted:
                     return fallback()
@@ -369,6 +382,8 @@ class LanRouter:
                     _LOGGER.debug("Local verification read failed")
                     continue
                 check()
+                if op == "mounting_direction" and "mounting_direction" not in fresh:
+                    continue
                 matched = confirm(before, current, started)
                 self._publish(key, current, fresh)
                 if matched:

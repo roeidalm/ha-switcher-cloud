@@ -650,3 +650,126 @@ async def test_device_events_explicit_private_deduplicated(hass, open_inbox, fet
         assert not send.called
     finally:
         remove_listener()
+
+
+async def test_private_device_log_cache_limit_roles_and_reload(
+    hass, open_inbox, fetch, send, clock, hass_storage, monkeypatch
+):
+    import voluptuous as vol
+    from homeassistant.core import Context
+    from homeassistant.exceptions import Unauthorized
+    from homeassistant.util.read_only_dict import ReadOnlyDict
+    from pytest_homeassistant_custom_component.common import MockUser
+
+    from custom_components.switcher_cloud import event_ui, notifications
+
+    box = await open_inbox()
+    monkeypatch.setattr(notifications, "coordinator_for", lambda _hass, _key: MagicMock(inbox=box))
+    notifications.register_notifications(hass)
+
+    async def recent(*, context=None, **fields):
+        return await hass.services.async_call(
+            DOMAIN, "get_device_events", {"config_entry_id": "test", **fields},
+            blocking=True, return_response=True, context=context,
+        )
+
+    assert (await recent()) == {"events": [], "enabled": False, "storage_failed": False}
+    user = MockUser().add_to_hass(hass)
+    with pytest.raises(Unauthorized):
+        await recent(context=Context(user_id=user.id))
+    for value in (0, True, 1.25, 101, "2", float("nan")):
+        with pytest.raises(vol.Invalid):
+            await recent(limit=value)
+    fetch.assert_not_called()
+    object.__setattr__(box.entry, "options", ReadOnlyDict({"receive_device_events": True}))
+    fetch.return_value = combine(
+        *(page(kind=kind, mid=mid, ref=555123) for mid, kind in enumerate(notifications.EVENTS, 1)),
+        page(kind=403, mid=10), page(kind=999, mid=11),
+    )
+    await box.async_list()
+    log = await recent()
+    assert log["enabled"]
+    assert [row["event"] for row in log["events"]] == list(notifications.EVENTS.values())[::-1]
+    assert log["events"][:2] == (await recent(limit=2.0))["events"]
+    assert all(set(row) == {"message_id", "created", "received", "event"} for row in log["events"])
+    assert "ירידת תריס" in event_ui._render_alerts(log["events"], True)
+    assert "Peak temperature" in event_ui._render_alerts(log["events"], False)
+    storage = str(hass_storage[box.store.key]["data"])
+    assert "private text" not in storage and "555123" not in storage
+    assert not box.armed
+    box.close()
+    box = await open_inbox()
+    assert (await recent())["events"] == log["events"]
+    assert not box.receive_events
+    box.client.uid = 0
+    assert (await recent())["events"] == log["events"]
+    box.client.uid = 900
+    with pytest.raises(StaleSelection):
+        await box.async_recent_events()
+    box.client.uid = 42
+    clock.return_value = NOW + inbox.TTL
+    assert not (await recent())["events"]
+    await box._prune()
+    assert not box.data["alert_log"]
+    fetch.assert_called_once()
+    send.assert_not_called()
+
+
+async def test_device_log_preserves_newest_metadata_expiry_and_dedup(hass, open_inbox, fetch, send, clock):
+    from homeassistant.util.read_only_dict import ReadOnlyDict
+
+    box = await open_inbox()
+    object.__setattr__(box.entry, "options", ReadOnlyDict({"receive_device_events": True}))
+    for n in range(11):
+        clock.return_value = NOW + n
+        fetch.return_value = combine(
+            *(page(kind=401, mid=mid) for mid in range(n * 10 + 1, n * 10 + 11))
+        )
+        await box.async_list()
+    log = (await box.async_recent_events(100))["events"]
+    assert len(log) == 100 and log[-1]["message_id"] == "11"
+    assert len(box.data["events"]) == 110
+    fetch.return_value = combine(
+        page(kind=402, mid=1),  # Older than the visible log, still deduplicated.
+        page(kind=404, mid=111, expiry=NOW + 12),
+        page(kind=405, mid=112, expiry=NOW + 1),
+    )
+    await box.async_list()
+    assert (await box.async_recent_events(1))["events"][0]["message_id"] == "111"
+    clock.return_value = NOW + 12
+    assert (await box.async_recent_events(1))["events"][0]["message_id"] == "110"
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("disable_before_retry", [True, False])
+async def test_event_retry_only_after_durable_save_and_while_enabled(
+    hass, open_inbox, fetch, send, disable_before_retry
+):
+    from homeassistant.core import callback
+    from homeassistant.util.read_only_dict import ReadOnlyDict
+
+    box = await open_inbox()
+    object.__setattr__(box.entry, "options", ReadOnlyDict({"receive_device_events": True}))
+    received = []
+
+    @callback
+    def on_alert(event):
+        received.append(event.data)
+
+    remove = hass.bus.async_listen(f"{DOMAIN}_device_event", on_alert)
+    try:
+        fetch.return_value = page(kind=401, mid=122)
+        with patch.object(type(box.store), "async_save", return_value=None):
+            await box.async_list()
+            assert not received
+            assert (await box.async_recent_events())["storage_failed"]
+        if disable_before_retry:
+            object.__setattr__(box.entry, "options", ReadOnlyDict({}))
+        await box._prune()
+        assert not box.status()["storage_failed"]
+        assert len(received) == int(not disable_before_retry)
+        await box.async_list()
+        assert len(received) == int(not disable_before_retry)
+        send.assert_not_called()
+    finally:
+        remove()

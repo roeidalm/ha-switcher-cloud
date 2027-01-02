@@ -37,3 +37,9 @@ CarPlay מציג ישויות נבחרות של Home Assistant בממשק משל
 Open **Switcher** in the HA sidebar as an administrator. Choose an account's device and circuit, then select a time period and a chart bar. [History and cost details](history.md) explain coverage, tariffs and missing data. The panel uses cached weather entities, device state and Recorder. It does not fetch invitations. Commands require a separate confirmation and a fresh check of the cached entity binding.
 
 The panel's confirmation applies only to its own buttons. For [CarPlay](https://companion.home-assistant.io/docs/carplay/configuration/), open **Settings → Companion app → CarPlay** on iPhone, add an authorized entity under **Quick access** and enable confirmation where available. For [voice control](https://www.home-assistant.io/voice_control/voice_remote_expose_devices/), review each assistant's exposed entities in **Settings → Voice assistants**. Assist can expose new devices by default. Review every control entity of shared devices, including switches and water heaters. Keep any device you lack permission to operate out of shortcuts and voice control.
+
+## בחירת ישות וחשיפה מתוך הרכיב
+
+בוחרים **הגדרה ← CarPlay ועוזרים קוליים**. במסך מופיעים מזהי הישויות המתאימות לחשבון ולערוץ. ב־CarPlay מוסיפים ידנית את הישות למועדפים ב־Companion. סוגי הישויות הנתמכים מפורטים למעלה. בדוד בוחרים במתג לרכב. ישות מחמם המים נפרדת.
+
+לשליטה קולית בוחרים ישות ועוזר. המסך מציג חשיפה והסתרה שהוגדרו במפורש. עוזר שאינו מופיע באחת הרשימות משתמש בברירת המחדל של המערכת. פתיחת המסך אינה משנה את החשיפה. לאחר אישור, השינוי חל רק על הישות והעוזר שנבחרו. הסתרת המתג לבדה לא מסתירה ישות נוספת של אותו מכשיר. חיבור Google Assistant או Alexa דרך Home Assistant Cloud והתקנת Companion ברכב נשארים באחריות המשתמש.

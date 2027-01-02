@@ -31,6 +31,7 @@ _LOGGER = logging.getLogger(__name__)
 TTL = 7 * 24 * 3600
 POLL = 60
 MAX_OFFERS = 100
+MAX_ALERTS = 100
 
 
 def inbox_store(hass: HomeAssistant, entry_id: str) -> Store:
@@ -104,6 +105,9 @@ class Inbox:
         self._next_push = 0.0
         self._push_pending = False
         self._save_failed = False
+        # Only the current session can deliver alerts. A restart must never
+        # replay old messages into HA automations.
+        self._pending_alerts: dict[str, dict] = {}
 
     @property
     def armed(self) -> bool:
@@ -229,6 +233,17 @@ class Inbox:
         )
         if self._save_failed:
             _LOGGER.warning("Switcher inbox storage could not be verified")
+        elif self._pending_alerts:
+            queued, self._pending_alerts = self._pending_alerts, {}
+            if self.receive_events:
+                try:
+                    self._check_account(cached_only=True)
+                except StaleSelection:
+                    return
+                now = time.time()
+                for key, alert in queued.items():
+                    if self.data.get("events", {}).get(key, 0) > now:
+                        self.hass.bus.async_fire(f"{DOMAIN}_device_event", alert)
 
     async def async_close(self) -> None:
         """Drain any in-flight read before removing or reloading this account."""
@@ -250,8 +265,45 @@ class Inbox:
             if until <= now:
                 del self.data["events"][key]
                 dirty = True
+        for key in list(self.data.get("alert_log", {})):
+            if key not in self.data.get("events", {}):
+                del self.data["alert_log"][key]
+                dirty = True
         if dirty or self._save_failed:
             await self._save()
+
+    async def async_recent_events(self, limit: int = 20) -> dict:
+        """Read cached device alerts without checking, acknowledging or pruning mail."""
+        from .notifications import EVENTS
+
+        async with self.lock:
+            self._check_account(cached_only=True)
+            now = time.time()
+            seen = self.data.get("events", {})
+            rows = []
+            for key, item in self.data.get("alert_log", {}).items():
+                if (
+                    not isinstance(key, str) or not key.isascii() or not key.isdecimal()
+                    or not 1 <= len(key) <= 10 or not 1 <= int(key) <= 0xFFFFFFFF
+                    or seen.get(key, 0) <= now or not isinstance(item, dict)
+                    or type(item.get("kind")) is not int or item["kind"] not in EVENTS
+                    or any(
+                        type(item.get(k)) is not int or not 0 <= item[k] <= 0xFFFFFFFF
+                        for k in ("created", "received")
+                    )
+                ):
+                    continue
+                # Return only the explicit allowlist, even when loading a previous store.
+                rows.append({
+                    "message_id": key, "event": EVENTS[item["kind"]],
+                    "created": item["created"], "received": item["received"],
+                })
+            rows.sort(key=lambda row: (row["created"] or row["received"], int(row["message_id"])),
+                      reverse=True)
+            return {
+                "enabled": self.receive_events, "storage_failed": self._save_failed,
+                "events": rows[:limit],
+            }
 
     def status(self) -> dict:
         """No message text, account identifiers, or raw bytes in status."""
@@ -340,7 +392,6 @@ class Inbox:
         frames = self.data["frames"]
         offers, blocked = self.data["offers"], self.data["blocked"]
         dirty = frames.pop("pending", None) is not None
-        alerts = []
         for row in rows:
             item = row.offer
             key = str(item.message_id)
@@ -361,16 +412,24 @@ class Inbox:
 
                 if row.kind in EVENTS and key not in self.data.get("events", {}):
                     seen = self.data.setdefault("events", {})
-                    seen[key] = now + TTL
+                    seen[key] = min(expires, now + TTL)
+                    log = self.data.setdefault("alert_log", {})
+                    log[key] = {"kind": row.kind, "created": item.created, "received": now}
+                    while len(log) > MAX_ALERTS:
+                        oldest = min(log, key=lambda k: (log[k]["received"], log[k]["created"], int(k)))
+                        del log[oldest]
                     while len(seen) > 1024:
-                        del seen[next(iter(seen))]
+                        victim = next(iter(seen))
+                        del seen[victim]
+                        log.pop(victim, None)
+                        self._pending_alerts.pop(victim, None)
                     dirty = True
                     # The reference is not proven to identify a particular device.
                     # Keep message text, UID, and access details off the event bus.
-                    alerts.append({
+                    self._pending_alerts[key] = {
                         "config_entry_id": self.entry.entry_id, "event": EVENTS[row.kind],
                         "message_id": key, "created": item.created,
-                    })
+                    }
             if not row.actionable or expired:
                 if old or (row.is_share and key not in blocked):
                     offers.pop(key, None)
@@ -420,9 +479,6 @@ class Inbox:
                 del blocked[victim]
             await self._save()
             self._schedule(POLL)
-        if self.receive_events and not self._save_failed:
-            for alert in alerts:
-                self.hass.bus.async_fire(f"{DOMAIN}_device_event", alert)
         return remaining
 
     def _view(self, live: set[str], remaining: int) -> InboxView:

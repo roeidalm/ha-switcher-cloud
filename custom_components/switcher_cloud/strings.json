@@ -288,7 +288,7 @@
       "message": "Eight schedules are already saved. Edit or remove one first."
     },
     "schedule_local": {
-      "message": "Use a paired protocol 1 device. Local creation requires an enabled, representable boiler interval today. For other changes, select cloud and reload the list."
+      "message": "Check the paired device, slot and time. Local editing requires Touch, Mini, V4, V2 or Power Plug. Reload schedules on the chosen connection."
     },
     "group_changed": {
       "message": "Check group membership, type, availability and confirmation. No batch was started."
@@ -558,6 +558,9 @@
         },
         "page": {
           "name": "Page"
+        },
+        "include_actor_names": {
+          "name": "Show user display names for this report only (personal data may appear in action traces)"
         }
       }
     },
@@ -973,6 +976,30 @@
           "name": "Results per page"
         }
       }
+    },
+    "get_device_events": {
+      "name": "Recent vendor alerts",
+      "description": "Read cached power, temperature, current and shutter alerts without opening the inbox.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "limit": {
+          "name": "Maximum results"
+        }
+      }
+    },
+    "firmware_inventory": {
+      "name": "Firmware review for all devices",
+      "description": "List each physical device once. Optional advisory HTTP checks cover up to seven public catalog slots. This action never reads or writes hardware.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "check_latest": {
+          "name": "Check both image versions when listed"
+        }
+      }
     }
   },
   "issues": {
@@ -996,7 +1023,12 @@
           "nickname": "Change my display name",
           "leave_shared": "Leave a shared device",
           "schedule_devices": "Device schedules",
-          "event_options": "Switcher events"
+          "event_options": "Switcher events",
+          "breeze_match": "Match a Breeze remote",
+          "owner_device": "Remove a device I own",
+          "label": "Add by device label",
+          "onwall_listen": "On Wall local reading",
+          "assistants": "CarPlay and voice assistants"
         }
       },
       "inbox": {
@@ -1069,7 +1101,8 @@
           "page": "Page (20 records)",
           "tariff_ils_per_kwh": "Tariff (₪ per kWh)",
           "check_latest": "Check the public firmware catalog",
-          "check_secondary": "Compare both catalog images where supported"
+          "check_secondary": "Compare both catalog images where supported",
+          "include_actor_names": "Show user display names for this report only (personal data may appear in action traces)"
         }
       },
       "events": {
@@ -1135,7 +1168,7 @@
         "data": {
           "mode": "Connection mode",
           "confirm": "I verified this connection and have permission for local polling and control",
-          "cold_start": "Allow local power for one hour after the last verified owner check if HA restarts without cloud access (Local only)"
+          "cold_start": "Allow basic local controls for one hour after the last saved owner check if HA restarts without cloud access (Local only)"
         }
       },
       "confirm_related": {
@@ -1169,7 +1202,7 @@
       },
       "event_options": {
         "title": "Switcher events",
-        "description": "When enabled, a push signal triggers a read of the shared unread inbox, even when invitation watch is paused. This may consume invitations. They are saved without replying. HA fires switcher_cloud_device_event for recognized vendor alerts.",
+        "description": "When enabled, a push signal triggers a read of the shared unread inbox, even when invitation watch is paused. This may consume invitations. They are saved without replying. HA fires switcher_cloud_device_event for recognized vendor alerts.\n\nRecent alerts from the private cache\n\n{event_rows}",
         "data": {
           "receive_device_events": "Allow inbox reads for device events"
         }
@@ -1211,6 +1244,112 @@
         "data": {
           "confirm": "Apply this change"
         }
+      },
+      "breeze_match": {
+        "title": "Match a Breeze remote",
+        "description": "Browse the offline catalog or select a cloud-enabled Breeze you own. Filter by ID or paste an exact decoded HexCode. For vendor matching use an IRValueV2 sample in hexadecimal instead. Only submit recordings you own. Sending this sample to Switcher requires explicit consent. The Switcher connection has no TLS. No IR is transmitted by this search.",
+        "data": {
+          "device": "Breeze or offline search",
+          "query": "Part of a profile ID",
+          "hex_code": "Decoded HexCode for offline lookup",
+          "vendor_sample": "Captured IRValueV2 for cloud lookup",
+          "share_sample": "Send this sample and device ID to Switcher"
+        }
+      },
+      "breeze_select": {
+        "title": "Choose a candidate",
+        "description": "{count} candidates · Current profile {current}. Matching a code does not guarantee compatibility.",
+        "data": {
+          "profile": "Remote profile"
+        }
+      },
+      "breeze_detail": {
+        "title": "Compare remote capabilities",
+        "description": "**{profile}** · Power buttons {power} · {temperature}\\n\\n{modes}\\n\\nTesting and replacement require an owned controller, cloud access and a separate OFF command.",
+        "data": {
+          "action": "Next step"
+        }
+      },
+      "breeze_confirm": {
+        "title": "Review the Breeze action",
+        "description": "**{action}** via Switcher Cloud. Controller {device} · Current {current} · Candidate {profile}. Test sends one infrared command that can change power. Binding changes the real controller profile and may affect schedules. Turn the AC off before binding. Remain present and check the physical result. This confirmation expires in two minutes.",
+        "data": {
+          "confirm_device": "Enter the controller ID",
+          "confirm_profile": "Enter the selected profile ID exactly",
+          "present": "I am next to the AC and authorized to do this",
+          "confirm": "Confirm this single action"
+        }
+      },
+      "owner_device": {
+        "title": "Remove a device I own",
+        "description": "This can erase Wi-Fi settings, schedules and access for every circuit. Only continue on site with the unit idle. Remove guest access and disconnect the HA local route first. Select the checkbox only if the physical unit has already been factory reset and is offline.",
+        "data": {
+          "device": "Owned device",
+          "already_reset": "I verified a completed factory reset. Only remove the account record"
+        }
+      },
+      "owner_reset": {
+        "title": "Factory reset",
+        "description": "**{target}**\n\nThis can erase the entire device, including Wi-Fi and all circuits. Enter the MAC printed on the device. This one-time cloud request expires in three minutes. Account removal is a separate step.",
+        "data": {
+          "device_mac": "MAC on the device label",
+          "present": "I am present and the equipment is idle and safe to reset",
+          "confirm": "Erase this device now"
+        }
+      },
+      "owner_release": {
+        "title": "Remove from Switcher account",
+        "description": "**{target}**\n\nRemoving this device affects every circuit. An offline status alone cannot prove a factory reset. Verify it in person before continuing. Confirmation expires in three minutes.",
+        "data": {
+          "device_mac": "MAC on the device label",
+          "present": "I verified the physical reset at the unit",
+          "confirm": "Permanently remove this device from the vendor account"
+        }
+      },
+      "label": {
+        "title": "Add by device label",
+        "description": "Paste the Switcher QR text or enter the MAC. Only the hardware address is compared with this account. The link is never opened. Wi-Fi provisioning requires on-site setup.",
+        "data": {
+          "label": "QR text or MAC address"
+        }
+      },
+      "label_wait": {
+        "title": "Waiting for account access",
+        "description": "No unique match. A new device needs Wi-Fi setup and association on site. For shared access, use Invitations. Refresh only after account setup. This will run the normal account refresh.",
+        "data": {
+          "refresh": "Refresh the authorized account"
+        }
+      },
+      "label_found": {
+        "title": "Found {model}",
+        "description": "Device #{device} is already in this account. Continue to review its optional local connection. On Wall supports passive listening only.",
+        "data": {
+          "local": "Review local connection"
+        }
+      },
+      "onwall_listen": {
+        "title": "On Wall local reading",
+        "description": "Listen for six seconds for a matching broadcast. The reading is unverified and is never used for control. Routed VPNs may not carry broadcasts.",
+        "data": {
+          "device": "On Wall device",
+          "listen": "Listen once"
+        }
+      },
+      "assistants": {
+        "title": "CarPlay and voice assistants",
+        "description": "For CarPlay, in Companion add the selected switch, cover, light or climate entity to Quick access. A water heater has a separate switch. Choose an assistant to review the HA setting. Linking an external account is separate.",
+        "data": {
+          "device": "HA entity",
+          "assistant": "Voice assistant"
+        }
+      },
+      "assistant_review": {
+        "title": "Voice access",
+        "description": "**{assistant}** · `{entity}`\n\nExplicitly exposed · {enabled}\n\nExplicitly hidden · {disabled}\n\nUnlisted assistants follow HA defaults. Changing this entity does not change any other entity. Exposing it allows voice control without the dashboard confirmation.",
+        "data": {
+          "expose": "Expose this entity to the selected assistant",
+          "confirm": "Apply the selected exposure setting"
+        }
       }
     },
     "error": {
@@ -1227,7 +1366,8 @@
       "nickname": "Use 1–10 characters, up to 32 bytes.",
       "account_confirm": "Confirm the selected action to continue.",
       "leave_confirm": "Enter the exact device ID and confirm to give up your own access.",
-      "schedule_input": "Check the dates, daylight saving transition and whole minutes."
+      "schedule_input": "Check the dates, daylight saving transition and whole minutes.",
+      "label_invalid": "Enter a valid hardware address or a QR link with one dmac field."
     },
     "abort": {
       "unavailable": "The account is unavailable. Check the connection and sign-in.",
@@ -1263,7 +1403,26 @@
       "cancelled": "Cancelled without making changes.",
       "schedule_full": "Eight schedules are already saved. Edit or remove one first.",
       "schedule_fields": "Check the schedule fields and target. New boiler and heater schedules require both start and end.",
-      "schedule_local": "Use a paired protocol 1 device. Local creation requires an enabled, representable boiler interval today. For other changes, select cloud and reload the list."
+      "schedule_local": "Check the paired device, slot and time. Local editing requires Touch, Mini, V4, V2 or Power Plug. Reload schedules on the chosen connection.",
+      "breeze_consent": "Vendor lookup requires a selected controller, one IRValueV2 sample and explicit consent.",
+      "breeze_search_failed": "Check the IR sample, controller access and profile filter.",
+      "breeze_no_match": "No matching supported profile. Try a different sample or clear the filter.",
+      "breeze_unconfirmed": "Action blocked or unconfirmed. Check controller access, catalog compatibility, timers and the physical state before trying again.",
+      "breeze_test_sent": "The controller acknowledged the test. Check whether the AC responded. The profile was left unchanged.",
+      "breeze_bound": "The new profile ID was confirmed in the account inventory. Confirm the physical remote works.",
+      "owner_none": "No eligible owned devices. Shared devices are excluded. Remove any saved local route before proceeding.",
+      "owner_reset_sent": "Switcher acknowledged the request. Verify the physical reset before returning to remove the account record.",
+      "owner_removed": "The device is absent from the refreshed Switcher account.",
+      "owner_blocked": "Check ownership, guest access, device identity, state and previous requests. Avoid repeating a recent operation.",
+      "owner_uncertain": "The result is unknown. Verify the device and account before attempting any further changes.",
+      "label_cloud": "This device is already associated. Its connection settings are unchanged.",
+      "onwall_none": "No identifiable On Wall device in this account.",
+      "onwall_missing": "No unique matching broadcast. Check local reachability on site.",
+      "onwall_on": "Unverified local reading · on · {power} W",
+      "onwall_off": "Unverified local reading · off · {power} W",
+      "assistant_none": "No compatible entities are registered.",
+      "assistant_check": "The exposure setting could not be confirmed. Check Voice assistants in HA.",
+      "assistant_saved": "The selected HA exposure setting was verified."
     }
   },
   "selector": {
@@ -1391,6 +1550,14 @@
         "open": "Open",
         "close": "Close",
         "stop": "Stop"
+      }
+    },
+    "breeze_operation": {
+      "options": {
+        "back": "Compare another profile",
+        "done": "Close without changes",
+        "test": "Review a single OFF test",
+        "bind": "Review remote replacement"
       }
     }
   }

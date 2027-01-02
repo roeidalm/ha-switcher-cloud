@@ -1,4 +1,4 @@
-"""Short-lived, explicit owner enrollment for local power during an HA restart."""
+"""Short-lived, explicit owner enrollment for local controls during an HA restart."""
 
 from __future__ import annotations
 
@@ -11,7 +11,17 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
-from .devices import Family, classify, is_timed, is_water_heater, model_code
+from .devices import (
+    LIGHT_LINE,
+    PANEL_LINES,
+    Family,
+    classify,
+    classify_line,
+    is_timed,
+    is_water_heater,
+    model_code,
+    product_name,
+)
 from .lan_config import valid_config
 from .lan_discovery import _mac
 
@@ -25,11 +35,13 @@ def lan_store(hass, entry_id: str) -> Store:
 
 
 def eligible(config: dict) -> bool:
-    """Only support models with a complete independent LAN power path."""
+    """Only support models with a local state and basic control path."""
     return (
         valid_config(config)
         and _mac(config["dmac"]) is not None
-        and classify(config["model"])[0] in (Family.PLUG, Family.BATH_HEATER)
+        and classify(config["model"])[0] in (
+            Family.PLUG, Family.BATH_HEATER, Family.CURTAIN, Family.MIX, Family.AIRCON,
+        )
     )
 
 
@@ -48,8 +60,40 @@ def _pairings(configs: dict) -> dict:
     }
 
 
+def _remote(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch("[A-Za-z0-9]{1,8}", value) is not None
+
+
+def _enroll(did: str, cfg: dict, ident: str, account: dict) -> dict:
+    """Save only exact cloud-confirmed owner circuits. Exclude ambiguous panels."""
+    code = cfg["model"]
+    entries = {}
+    for key, row in account.items():
+        if row.get("did_int") != int(did) and key != did and not key.startswith(did + "_L"):
+            continue
+        line, kind = row.get("line_no", 0), row.get("line_type", 0)
+        if type(line) is not int or type(kind) is not int:
+            return {}
+        family = classify_line(code, line, kind)[0]
+        if (
+            row.get("owner") is not True or row.get("did_int") != int(did)
+            or row.get("dmac") != cfg["dmac"] or model_code(row.get("device_type")) != code
+            or row.get("family") != family or family is Family.UNKNOWN
+            or not row.get("device_pwd") or (family is not Family.MIX and (line or kind))
+            or key != (f"{did}_L{line}" if line else did)
+        ):
+            return {}
+        if family is Family.AIRCON:
+            if not _remote(row.get("remote_id")):
+                return {}
+            entries[key] = {"pair": ident, "remote": row["remote_id"]}
+        else:
+            entries[key] = ident
+    return entries
+
+
 class OwnerCache:
-    """Persist only the entry revision, time and explicitly authorized pairing IDs."""
+    """Persist the entry revision, time, authorized circuits and Breeze profile numbers."""
 
     def __init__(self, co) -> None:
         self.co = co
@@ -103,19 +147,9 @@ class OwnerCache:
         choices = _pairings(configs)
         if not choices and self.snapshot is None:
             return
-        owners = {
-            k: ident
-            for k, ident in choices.items()
-            if (row := account.get(k))
-            and row.get("owner") is True
-            and row.get("did_int") == int(k)
-            and row.get("dmac") == configs[k]["dmac"]
-            and model_code(row.get("device_type")) == configs[k]["model"]
-            and row.get("family") == classify(configs[k]["model"])[0]
-            and not row.get("line_no")
-            and not row.get("line_type")
-            and row.get("device_pwd")
-        }
+        owners = {}
+        for did, ident in choices.items():
+            owners.update(_enroll(did, configs[did], ident, account))
         if not owners or not self._authenticated(require_session=True):
             await self.invalidate()
             return
@@ -146,9 +180,13 @@ class OwnerCache:
             row.get("_lan_restored") is True
             and row.get("owner") is True
             and not row.get("device_pwd")
-            and key in self.restored_configs
-            and configs.get(key) == self.restored_configs[key]
             and self._fresh()
+            and key in self.restored_configs
+            and configs.get(str(row.get("did_int"))) == self.restored_configs[key]
+            and self.snapshot["owners"].get(key) == (
+                {"pair": self.restored_configs[key]["restart_id"], "remote": row.get("remote_id")}
+                if row.get("family") == Family.AIRCON else self.restored_configs[key]["restart_id"]
+            )
         )
 
     async def restore(self, configs: dict) -> dict:
@@ -164,26 +202,42 @@ class OwnerCache:
             if not self._fresh():
                 return {}
             rows = {}
-            for key, ident in choices.items():
-                if self.snapshot["owners"].get(key) != ident:
-                    continue
-                cfg = configs[key]
-                self.restored_configs[key] = dict(cfg)
+            self.restored_configs.clear()
+            for did, ident in choices.items():
+                cfg = configs[did]
                 code = cfg["model"]
-                rows[key] = {
-                    "_lan_restored": True,
-                    "did": key,
-                    "did_int": int(key),
-                    "dmac": cfg["dmac"],
-                    "device_type": code,
-                    "family": classify(code)[0].value,
-                    "line_no": 0,
-                    "line_type": 0,
-                    "owner": True,
-                    "boiler": is_water_heater(code),
-                    "timed": is_timed(code),
-                    "online": False,
-                    "cloud_online": False,
-                    "control_mode": "local",
-                }
+                family = classify(code)[0]
+                # Enumerate only valid keys and require a distinct enrollment
+                # for every restored line. A panel grant is never inferred.
+                lines = PANEL_LINES.get(code)
+                for line, kind in enumerate(lines or (0,), 1 if lines else 0):
+                    key = f"{did}_L{line}" if line else did
+                    saved = self.snapshot["owners"].get(key)
+                    extra = {}
+                    if family is Family.AIRCON:
+                        if (not isinstance(saved, dict) or saved.get("pair") != ident
+                                or not _remote(saved.get("remote"))):
+                            continue
+                        extra["remote_id"] = saved["remote"]
+                    elif saved != ident:
+                        continue
+                    self.restored_configs[key] = dict(cfg)
+                    rows[key] = {
+                        "_lan_restored": True,
+                        "did": did,
+                        "did_int": int(did),
+                        "dmac": cfg["dmac"],
+                        "device_type": code,
+                        "family": family.value,
+                        "model": product_name(code, family),
+                        "line_no": line,
+                        "line_type": kind,
+                        "owner": True,
+                        "boiler": is_water_heater(code),
+                        "timed": is_timed(code) or kind == LIGHT_LINE,
+                        "online": False,
+                        "cloud_online": False,
+                        "control_mode": "local",
+                        **extra,
+                    }
             return rows

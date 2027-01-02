@@ -19,5 +19,5 @@
     "aioswitcher>=6.8.0,<7",
     "pycryptodome>=3.23.0"
   ],
-  "version": "1.5.0b1"
+  "version": "1.6.0b1"
 }

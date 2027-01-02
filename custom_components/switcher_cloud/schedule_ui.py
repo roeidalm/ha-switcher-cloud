@@ -148,11 +148,10 @@ class ScheduleSteps:
             for key, r in self._timer_rows.items()
         }
         actions = []
-        local = self._schedule_target["transport"] == "local"
-        if len(rows) < 8 and (not local or self._boiler):
+        if len(rows) < 8:
             actions.append("create")
         if rows:
-            actions.extend(["delete"] if local else ["update", "delete"])
+            actions.extend(["update", "delete"])
         if not actions:
             return self.async_abort(reason="no_schedules")
         fields = {vol.Required("action"): _choice(actions, "schedule_action")}

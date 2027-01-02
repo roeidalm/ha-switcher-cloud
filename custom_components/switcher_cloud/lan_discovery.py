@@ -59,6 +59,11 @@ async def _listen_sl04(mac: str, offer: Callable[[str, str, str], None]) -> None
         if parser.is_switcher_originator() and _mac(parser.get_mac_type2()) == mac:
             offer(host, parser.get_device_id(), parser.get_device_key())
 
+    await listen_type2(received)
+
+
+async def listen_type2(received: Callable[[bytes, str], None]) -> None:
+    """Bind only for the requested discovery window. Never send a device probe."""
     transports = []
     try:
         loop = asyncio.get_running_loop()

@@ -165,10 +165,12 @@ class SwitcherCloudChildLock(SwitcherCloudEntity, SwitchEntity):
         return self._st().get("locked")
 
     async def _set(self, locked: bool) -> None:
-        st = self.coordinator.require_device(self._did, curtain=True)
-        body = body_curtain_lock(st["did_int"], self.coordinator.client.uid,
-                                 self.coordinator.client.pwd_block(st.get("device_pwd") or ""),
-                                 locked, st.get("line_no", 0))
+        st = self.coordinator.require_device(self._did, curtain=True, allow_restored=True)
+        body = None if st.get("_lan_restored") else body_curtain_lock(
+            st["did_int"], self.coordinator.client.uid,
+            self.coordinator.client.pwd_block(st.get("device_pwd") or ""),
+            locked, st.get("line_no", 0),
+        )
         await self.coordinator.async_control(
             self._did, body, lambda s: s.get("locked") == locked, local=("lock", {"locked": locked})
         )

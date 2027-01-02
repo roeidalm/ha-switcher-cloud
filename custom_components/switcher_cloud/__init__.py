@@ -19,6 +19,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     from .account_actions import register_account_actions
     from .firmware import register_firmware
+    from .firmware_fleet import register_fleet
     from .groups import register_groups
     from .history import async_register_history_services
     from .management import register_invitations
@@ -33,6 +34,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     register_schedules(hass)
     register_notifications(hass)
     register_firmware(hass)
+    register_fleet(hass)
     register_settings(hass)
     async_register_history_services(hass)
     await setup_panel(hass)

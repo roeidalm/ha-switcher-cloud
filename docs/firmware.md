@@ -52,3 +52,9 @@ The [REA investigation](verification.md) describes the iOS 2.59 artifact and sup
 The additional static REA extract `ev_3e5ce6500d1c8ce365a020a05b55516327b68140a74880210436088c9a9c6f4d` identifies the type 2 branch at `0x1003b7af4` for S202, S203 and S204. S201 uses type 0. Only synthetic responses were used for the secondary checks.
 
 The fixtures in `tests/test_firmware.py` cover all identified product codes, sharing, panel lines, HA entity lifecycle, catalog selection, invalid responses, cache expiry, access loss, and version changes during a request.
+
+## Account-wide review
+
+Use **Switcher Cloud → Firmware review for all devices** (`switcher_cloud.firmware_inventory`) with `config_entry_id`. This administrator action reads the existing inventory once per physical device, including shared devices and offline rows. It never sends a device command. If `check_latest` is explicitly enabled, the integration checks up to seven public catalog slots once each, regardless of device count. A changed account or inventory cancels the review.
+
+The review distinguishes absent catalogs, unrecognized installed versions, incomplete image pairs, conflicting versions and primary versions that appear newer. The public catalog uses HTTP. It cannot establish file authenticity or hardware compatibility. The app uses a local file server for the transfer, with a single image for S201 and a separate two-file path for S202, S203 and S204. The integration never downloads a file, opens a file server or authorizes a flash. This is a remaining feature gap.
