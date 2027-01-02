@@ -78,7 +78,7 @@ async def s201_extra(
     else:
         raise ValueError("Invalid S201 operation")
     if not callable(getattr(api, "_login", None)) or not callable(getattr(api, "_send_packet", None)):
-        raise RuntimeError("Unsupported LAN library")
+        raise TypeError("Unsupported LAN library")
     timestamp, session = await api._login()
     if not session.successful:
         raise RuntimeError("No local session")
@@ -100,7 +100,7 @@ async def set_direction(api, st, device_id, args, check):
     if not can_write(st, "mounting_direction", args) or not re.fullmatch("[0-9a-fA-F]{6}", device_id):
         raise ValueError("Invalid V4 direction")
     if not callable(getattr(api, "_login", None)) or not callable(getattr(api, "_send_packet", None)):
-        raise RuntimeError("Unsupported LAN library")
+        raise TypeError("Unsupported LAN library")
     timestamp, session = await api._login()
     if not session.successful:
         raise RuntimeError("No local session")

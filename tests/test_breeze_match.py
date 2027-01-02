@@ -123,7 +123,7 @@ def test_off_and_binding_layout(local):
 
 
 @pytest.mark.parametrize("payload", [
-    b"", b"abcd", zlib.compress(b"[]"), zlib.compress(b"{}")[:-1], zlib.compress(b"{}") + b"extra",
+    b"", b"abcd", zlib.compress(b"[]"), zlib.compress(b"{}"), zlib.compress(b"{}")[:-1], zlib.compress(b"{}") + b"extra",
     zlib.compress(b'{"a":1,"a":2}'), zlib.compress(b" " * (1024 * 1024) + b"{}"),
 ])
 def test_bad_profile_envelope(payload):

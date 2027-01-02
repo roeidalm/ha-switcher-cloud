@@ -99,7 +99,7 @@ def _detail(result: bytes) -> dict:
         return parsed
 
     profile = json.loads(raw.decode("utf-8"), object_pairs_hook=checked_object)
-    if not isinstance(profile, dict):
+    if not isinstance(profile, dict) or not profile:
         raise ValueError("Missing remote")
     return profile
 
