@@ -5,7 +5,7 @@
 
 Control shared Switcher devices from Home Assistant across separate networks. Review invitations, schedules, energy estimates and firmware versions from one Switcher account. [Installation and coverage in English](docs/installation.md) · [Releases](https://github.com/roeidalm/ha-switcher-cloud/releases)
 
-**גרסת בטא 1.7.0b1** · [מצב 28 הפערים מול האפליקציה](docs/coverage.md) · [English notes and verification](docs/verification.md)
+**גרסת בטא 1.7.1b1** · [מצב 28 הפערים מול האפליקציה](docs/coverage.md) · [English notes and verification](docs/verification.md)
 
 הרכיב מחבר את Home Assistant לחשבון Switcher ומאפשר לבחור חיבור מקומי לכל מכשיר נתמך. הוא מתאים גם לשרת HA חיצוני ולמכשיר שכבר מחובר לראוטר אחר. בשימוש בענן כל צד צריך חיבור לאינטרנט. במצב זה אין צורך בכתובת המקומית של המכשיר, בגילוי ברשת, בהפניית פורטים או בהתקנת אפליקציה בטלפון של המשתמש המוזמן.
 
@@ -45,6 +45,12 @@ Control shared Switcher devices from Home Assistant across separate networks. Re
 יש מסלול מקומי ניסיוני ל־18 מתוך 19 מזהי הדגמים שבטבלה. ניתן לזהות שידור מקומי של SL04 גם בגרסה 6.8 של ספריית התקשורת. בדגם On Wall אפשר להאזין באופן חד־פעמי לשידור מקומי. פקודות שליטה בדגם זה עוברות בענן בלבד.
 
 [פירוט התמיכה המקומית לפי דגם, דרישות הרשת ומגבלות](docs/lan.md)
+
+## התראה על קושחה חדשה
+
+בוחרים **הגדרה ← התראה על קושחה חדשה** ומאשרים בדיקה אוטומטית. ההגדרה כבויה כברירת מחדל. בכל 12 שעות המערכת משווה את הגרסה המדווחת בחשבון לקטלוג הציבורי של Touch, שתי גרסאות V2 ושקע Power Plug. אם פורסמה גרסה גבוהה יותר, מופיעה הודעה במרכז ההתראות של Home Assistant. אפשר לראות את מועד הבדיקה ותוצאת ההשוואה באותו מסך.
+
+במכשיר עם שתי רשומות נדרשת התאמה ביניהן. גרסה מותקנת גבוהה מהקטלוג מסומנת בנפרד. הקטלוג מתקבל דרך HTTP ואינו מאמת התאמה לחומרה. אין פנייה למכשיר, הורדה או התקנה. [פירוט בדיקת הגרסאות](docs/firmware.md)
 
 ## מה נוסף בגרסה 1.7
 

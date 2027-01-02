@@ -29,7 +29,7 @@ from .account_ui import AccountSteps, local_time
 from .api import SwitcherApiError, SwitcherAuthError
 from .assistants_ui import AssistantSteps
 from .breeze_ui import BreezeSteps
-from .const import CONF_HTTP_REPORTS, CONF_TARIFF
+from .const import CONF_FIRMWARE_ALERTS, CONF_HTTP_REPORTS, CONF_TARIFF
 from .event_ui import EventSteps
 from .inbox import RelatedDecision, SavedOnly
 from .lan_ui import LanSteps
@@ -68,12 +68,41 @@ class ManagementFlow(
         return self.async_show_menu(
             step_id="init",
             menu_options=[
-                "inventory", "lan", "inbox", "inbox_status", "browse", "sharing", "leave_shared",
+                "inventory", "lan", "firmware_alerts", "inbox", "inbox_status", "browse", "sharing", "leave_shared",
                 "nickname", "schedule_devices", "event_options", "reports", "breeze_match",
                 "label", "onwall_listen",
                 *(["stop_monitor"] if self.config_entry.options.get("onwall_monitor") else []),
                 "assistants", "shortcuts", "owner_device",
             ],
+        )
+
+    async def async_step_firmware_alerts(self, user_input=None) -> ConfigFlowResult:
+        entry = self.config_entry
+        if entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="unavailable")
+        alerts = entry.runtime_data.firmware_alerts
+        if user_input is not None:
+            if not user_input["confirm"] or user_input["enabled"] == alerts.enabled:
+                return self.async_abort(reason="cancelled")
+            options = dict(entry.options)
+            if user_input["enabled"]:
+                options[CONF_FIRMWARE_ALERTS] = True
+            else:
+                options.pop(CONF_FIRMWARE_ALERTS, None)
+            return self.async_create_entry(title="", data=options)
+        return self.async_show_form(
+            step_id="firmware_alerts", last_step=True,
+            description_placeholders={
+                "checked": local_time(alerts.checked),
+                "covered": str(alerts.covered),
+                "ahead": str(alerts.ahead),
+                "newer": str(alerts.newer),
+                "unresolved": str(alerts.unresolved),
+            },
+            data_schema=vol.Schema({
+                vol.Required("enabled", default=alerts.enabled): bool,
+                vol.Required("confirm", default=False): bool,
+            }),
         )
 
     async def async_step_reports(self, user_input=None) -> ConfigFlowResult:

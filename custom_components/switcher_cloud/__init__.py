@@ -10,6 +10,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import SwitcherCloudConfigEntry, SwitcherCloudCoordinator
+from .firmware_alerts import FirmwareAlerts
 from .firmware_journal import async_setup_journal, journal_store
 from .inbox import inbox_store
 from .lan_cache import lan_store
@@ -69,6 +70,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntry
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await async_setup_journal(hass, entry)
+    coordinator.firmware_alerts = FirmwareAlerts(hass, entry)
+    coordinator.firmware_alerts.setup()
     from .panel import add_panel, remove_panel
 
     await add_panel(hass, entry.entry_id)

@@ -1111,7 +1111,8 @@
           "onwall_listen": "On Wall local reading",
           "assistants": "CarPlay and voice assistants",
           "shortcuts": "Shortcut buttons",
-          "stop_monitor": "Remove On Wall broadcast sensors"
+          "stop_monitor": "Remove On Wall broadcast sensors",
+          "firmware_alerts": "Firmware availability alerts"
         }
       },
       "inbox": {
@@ -1475,6 +1476,14 @@
         "data": {
           "device": "Monitored device",
           "confirm": "Remove these diagnostic sensors"
+        }
+      },
+      "firmware_alerts": {
+        "title": "Firmware availability alerts",
+        "description": "Last check · {checked}\n\nDevices with a catalog · {covered} · Newer catalog version · {newer} · Installed version ahead of catalog · {ahead} · Inconclusive · {unresolved}\n\nCheck the public catalog every 12 hours for Touch, both V2 variants and Power Plug. Only model and slot information is sent via unauthenticated HTTP. A newer listing creates a notification in Home Assistant. No device requests, firmware downloads or installation.",
+        "data": {
+          "enabled": "Check automatically and notify in Home Assistant",
+          "confirm": "Confirm the change"
         }
       }
     },

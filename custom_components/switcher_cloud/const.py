@@ -22,3 +22,4 @@ CONF_PASSWORD = "password"
 
 DEFAULT_SCAN_INTERVAL = 60  # seconds; vendor app polls every 5 s, we are gentler
 CONF_DEVICE_EVENTS = "receive_device_events"
+CONF_FIRMWARE_ALERTS = "firmware_alerts"

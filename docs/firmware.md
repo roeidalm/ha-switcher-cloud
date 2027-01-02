@@ -14,7 +14,7 @@ data:
 
 **Treat the catalog as advisory.** The version endpoint uses unauthenticated HTTP. A network intermediary could change the response, including its hash. The lookup sends only the model key, image type and fixed catalog filters. The action returns `catalog_authenticated: false` when a catalog version is available. Do not base installation decisions solely on this check.
 
-All three flags default to false. The action requires an accessible online device. It performs no firmware writes. There is no automatic catalog traffic.
+All three flags default to false. The action requires an accessible online device. It performs no firmware writes. Automatic catalog traffic is disabled unless you separately enable availability alerts.
 
 - `installed_version` comes from the device list. A missing or unrecognized version produces `null`.
 - `read_publication_date` requests the date of the **installed** firmware. It is independent of the catalog. `publication_date_status` can be `reported`, `not_requested`, `unavailable` for an unrecognized or missing date, or `failed` for a communication failure. Device support varies.
@@ -34,6 +34,16 @@ These public metadata lookups returned HTTP 200 and JSON on 2026-12-31. These ar
 | Touch | `030B` | `S204_2.5` | Type 1 | `01.51` |
 
 **Installation requires a local connection in the observed iOS flow.** The integration does not advertise installation, serve images, download binaries, or send update commands. The phone in the app's update flow must be reachable from the device. A cloud connection by itself does not provide that path. No catalog mapping was identified in this flow for other models, including Mini, V4, On Wall, Heater, Breeze, Runner, or Light.
+
+## Firmware availability alerts
+
+Select **Configure → Firmware availability alerts**, enable automatic checks and confirm. This account option is off by default. HA checks after activation and after a reload, then every 12 hours. The check uses existing account inventory, including shared devices. It requests the public catalog only for supported models present, once per slot, without sending device IDs, addresses or account credentials. A failed or incomplete comparison retries after one hour.
+
+A newer public version creates a notification in Home Assistant. The notification lists model, device count and installed and published versions. Touch, V2 ESP and Power Plug require both public versions to agree. A missing or inconsistent result cannot trigger an alert. A higher installed version is counted separately and never prompts a downgrade. These catalog listings do not establish the newest compatible build for every hardware revision.
+
+The same notice does not repeat after dismissal while the integration stays loaded and the results stay unchanged. A restart checks again. Disabling the option withdraws the notification and cancels scheduled and in-flight checks. Access loss and installed version changes also withdraw affected notices. The integration never sends mobile or email messages on its own.
+
+The availability check is separate from the installed-version history below. It does not read device parameters, download images, install firmware or change invitation monitoring.
 
 ## Static evidence and test scope
 
@@ -60,7 +70,7 @@ Use **Switcher Cloud → Firmware review for all devices** (`switcher_cloud.firm
 
 Both firmware actions return `primary_size_raw` and `secondary_size_raw` for freshly checked catalog slots with a valid version and a positive 32-bit size. Missing, malformed or cached-only sizes appear as null. These values come from the advisory catalog. HA discards them after returning the response.
 
-The review distinguishes absent catalogs, unrecognized installed versions, incomplete image pairs, conflicting versions and primary versions that appear newer. The public catalog uses HTTP. It cannot establish file authenticity or hardware compatibility. The app uses a local file server for the transfer, with a single image for S201 and a separate two-file path for S202, S203 and S204. The integration never downloads a file, opens a file server or authorizes a flash. This is a remaining feature gap.
+The review distinguishes absent catalogs, unrecognized installed versions, incomplete image pairs, conflicting versions and primary versions that appear newer. The public catalog uses HTTP. It cannot establish file authenticity or hardware compatibility. The app uses a local file server for the transfer, with a single image for S201 and a separate two-file path for S202, S203 and S204. The integration never downloads a file, opens a file server or authorizes a flash. The availability notification needs only public metadata.
 
 ## Installed version changes
 
