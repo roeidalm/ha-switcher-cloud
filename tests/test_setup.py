@@ -333,6 +333,8 @@ async def test_inventory_local_only_and_safe_rendering(hass, empty_account):
         assert "אורח" not in data["owned"] and "My panel" not in data["shared"]
         assert "](" not in data["shared"] and "\n" not in data["shared"]
         assert data["shared"].count("`") == 2
+        assert "TCP 9957 · Key · MAC?" in data["shared"]
+        assert "TCP 10000 · Token" in data["owned"]
         assert (await opts.async_configure(fid, {}))["step_id"] == "init"
         reload_account.assert_not_called()
 

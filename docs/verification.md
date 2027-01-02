@@ -86,3 +86,17 @@ The supplemental REA observations use the same iOS 2.59 artifact. The app was no
 | Device label and UDP layout | `ev_90a41127a388c827b2de5b253ce8c75bc207cac0662ebb38e99e2b8a95d0f662` | Local diagnostic decoding accepts only the expected frame, model and MAC. Real S216 frames and routing remain unverified. |
 | V4 orientation | `ev_660a9adff6c2778ea8aa8f93562d1fcf2b092d10364dfc428bab6c8daf3980b0` and S201 direction request at `0x1000ab3d0` | Paired, owner-only V4 with a valid local direction field. The existing S201 transport and directional readback were tested in simulation. |
 | Firmware | `ev_98c07ec63cc801354b987612c5682c2cfe5710d418413744a6d7d4b7c14cf35a` | The app's local transfer is distinct from the public catalog. The integration only checks version metadata. |
+
+## 1.7 static review and offline checks
+
+The same 2.59 app was examined statically. No device or account requests are needed for this review.
+
+| Area | REA evidence | Consequence |
+|---|---|---|
+| Assignment | `ev_d35176d7e5def758d64c0704a8c603f31e7a17e814c4eefd976c5a4946b860be` | The app reports a device relationship after provisioning. Reading a QR code cannot establish ownership. The HA panel matches only a selected account's existing inventory. |
+| CarPlay and firmware | `ev_9710b1094a54da597ee7791ebfe6876e9604f955a65b9444837d5e6df1ab9ffb` | CarPlay checks online status and delegates by model. The HA buttons use the integration's existing entity services. Firmware size is optional catalog metadata. |
+| Scheduling | `ev_61a7398a34141e393e92d898ba0d9495bb9c84bd33f783c520c37ad6795d2586` | S201 lists with subcommand 6. The app selects 36 for S215/S216 and 3 for Runner, Mix and Breeze. Mix and Breeze use 6 for deletion. Never use an S201 request as a discovery probe. |
+| On Wall | `ev_d51f50b5930decd0fb5acce6212b86df05710828e9d3e061b5f1e2dd67f6e3da` | The SDK reads one byte and writes four for parameter 0x0C19. Availability in actual devices is unverified. |
+| Lighting | `ev_c1e9497209e33a472caee37a76d27318021d6d05236283c411c8d6fd13e3e918` | Per-circuit timers have distinct local and cloud dispatch. Synthetic tests exercise 16 lighting circuits. |
+
+The HA harness creates synthetic accounts, registry entries and device states. The startup test also creates, presses and removes one shortcut using a mocked command handler. Browser tests substitute a QR detector and verify that the panel sends only an account reference and normalized address. Physical QR recognition, CarPlay, voice-provider routing and live protocol acceptance remain untested.

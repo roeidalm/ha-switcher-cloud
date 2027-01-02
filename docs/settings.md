@@ -13,9 +13,9 @@ In Home Assistant, open **Developer tools → Actions**. Choose a Switcher Cloud
 
 The account action `switcher_cloud.monthly_report_email` reads the monthly electricity report preference using just the account. To change future delivery, supply `enabled: true` or `enabled: false` with `confirm: true`. Switcher must offer this setting on the account. The action leaves other notifications unchanged and does not request an immediate report.
 
-## Model-specific settings in 1.5
+## Model-specific settings
 
-* **mounting_direction** applies only to V4 (0317). Omit `direction` to inspect the current value. A confirmed change uses one of the four app choices, numbered 1–4. The integration checks the result on the selected route. A paired V4 requires a valid local reading to write directly.
+* **mounting_direction** supports V4 (0317) and experimental cloud access for On Wall S216 (0321). Omit `direction` to inspect the current value. Changes require `confirm: true` and an independent readback. V4 uses the app's choices numbered 1–4 and requires a valid local reading to write directly. S216 uses a separate parameter. The integration accepts only values in the existing 1–4 range and refuses to write if the current value is missing, unknown or malformed. The S216 screen labels and firmware support remain unverified.
 * **plug_auto_off** applies only to Power Plug (01A8). Omit `minutes` to inspect the reported seconds. With `confirm: true`, use 61–1439 minutes for a finite limit. Zero requires a second `confirm_disable: true` and cloud access. This sends the app's special 108000-second value. The response labels this `app_unlimited`. Actual firmware behavior is unverified. This setting is unavailable for water heaters.
 * **shutter_setup** supports standalone Runner shutters and shutter channels on S11/S12. Start with `action: status`. The cloud actions `manual`, `automatic` and `calibrate` require `confirm: true` and `present_and_clear: true`. Calibration can move the shutter. Only proceed while present, with a clear path and a stationary, unlocked shutter. Automatic mode requires a calibrated position. A calibration response means the request was acknowledged. Verify completion separately.
 
@@ -34,6 +34,8 @@ Each action writes at most once. If a response times out, check the current valu
 ## Implementation evidence
 
 The source for these observations is the [local iOS 2.59 build identified in the REA inventory](verification.md#scope-and-provenance). Addresses refer to the supplementary annotated ARM64 disassembly. The settings tests use simulated replies through the HA action registry. The following new paths still need confirmation against live cloud responses and hardware.
+
+For S216, the SDK builds the `0x0C19` read at `0x100073fac` and writes four bytes at `0x100074384`–`0x1000743c0`. The two type 03/21 reply handlers at `0x1001b829c` and `0x100331200` consume one byte. The static review found the SDK methods but did not establish which versions of the app expose an S216 direction picker. There is no local S216 write path.
 
 | Feature | Call sites and model-specific behavior |
 |---|---|

@@ -82,7 +82,7 @@ def register_entity(hass, entry, domain):
     )
 
 
-@pytest.mark.parametrize("command", [panel.overview_command, panel.activity_command])
+@pytest.mark.parametrize("command", [panel.overview_command, panel.activity_command, panel.label_command])
 async def test_commands_reject_non_admins_before_reading(hass, hass_read_only_user, command):
     with patch.object(panel, "snapshot") as snapshot, patch.object(panel, "report") as report:
         for user in (None, hass_read_only_user):

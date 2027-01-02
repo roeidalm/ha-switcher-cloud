@@ -67,6 +67,7 @@ async def run(directory: str) -> None:
             for n, kind in enumerate(PANEL_LINES.get(product, (0,)), 1):
                 dev = {
                     "DID": did,
+                    "DMAC": f"02{did:010x}",
                     "DeviceType": product,
                     "FirmwareVersion": "021A",
                     "DeviceName": "Test " + product,
@@ -150,6 +151,26 @@ async def run(directory: str) -> None:
             assert report["description_placeholders"]["installed"] == "2.26"
             await opt.async_configure(fid, {})
             touch = next(k for k, row in fleet.items() if row["device_type"] == "030B")
+            assert not hass.states.async_entity_ids("button")
+            fid = (await opt.async_init(entry.entry_id))["flow_id"]
+            await opt.async_configure(fid, {"next_step_id": "shortcuts"})
+            step = await opt.async_configure(fid, {"device": touch})
+            assert step["step_id"] == "shortcut_add"
+            with patch.object(entry.runtime_data, "async_set_switch") as press:
+                await opt.async_configure(fid, {"command": "run_15", "confirm": True})
+                await hass.async_block_till_done()
+                button, = hass.states.async_entity_ids("button")
+                press.assert_not_awaited()
+                await hass.services.async_call("button", "press", {"entity_id": button}, blocking=True)
+                assert press.await_count == 1 and press.await_args.kwargs["run_seconds"] == 900
+                uid, = entry.options["shortcuts"]
+                fid = (await opt.async_init(entry.entry_id))["flow_id"]
+                await opt.async_configure(fid, {"next_step_id": "shortcuts"})
+                await opt.async_configure(fid, {"device": uid})
+                await opt.async_configure(fid, {"confirm": True})
+                await hass.async_block_till_done()
+                assert not hass.states.async_entity_ids("button")
+            print("Opt-in shortcut, simulated timed action and removal OK")
             with (
                 patch("custom_components.switcher_cloud.lan.SwitcherApi") as local,
                 patch("custom_components.switcher_cloud.lan.lan_api.read") as sample,
@@ -157,7 +178,7 @@ async def run(directory: str) -> None:
                 patch.object(SwitcherClient, "send_control_single") as cloud,
                 patch.object(SwitcherClient, "session_ready", return_value=True),
                 patch.object(SwitcherClient, "get_devices", return_value=[
-                    {"DID": int(touch), "DeviceType": "030B", "UserType": 2}
+                    {"DID": int(touch), "DeviceType": "030B", "UserType": 2, "DMAC": fleet[touch]["dmac"]}
                 ]),
             ):
                 sample.return_value = {"on": False, "power_raw": 0, "remaining": 0}

@@ -339,3 +339,185 @@ async def test_ambiguous_result_blocks_cached_and_queued_commands(coordinator, l
     await done.wait()
     assert pending.result()["9"]["online"] is False
     assert "9" not in coordinator.lan.account
+
+
+def test_mode_and_swing_filter(local, monkeypatch):
+    modes = {
+        "cool": {"swing": False}, "fan": {"swing": True},
+    }
+    item = {**FEATURES, "modes": modes}
+    monkeypatch.setattr(bm, "_profiles", lambda: {CODE: item})
+    assert not bm.search("", mode="cool", swing=True)
+    assert not bm.search("", mode="heat")
+    assert list(bm.search("", mode="fan", swing=True)) == [CODE]
+    assert list(bm.search("", swing=True)) == [CODE]
+    local.request.assert_not_called()
+
+
+def test_vendor_brand_never_inferred_from_id(local):
+    matches = [
+        {"IRSetID": CODE, "BrandName": "Example AC"},
+        {"IRSetID": OLD, "BrandName": "Something"},
+        {"IRSetID": "EXAMPLE"},
+    ]
+    payload = json.dumps(matches).encode()
+    local.request.return_value = reply(struct.pack("<BBH", 0, 3, len(payload)) + payload, 0x1A03)
+    assert bm.cloud_candidates(local, 9, "AABB", "example") == {CODE}
+    assert not bm.cloud_candidates(local, 9, "AABB", "unknown")
+    with pytest.raises(ValueError):
+        bm.cloud_candidates(local, 9, "AABB", "*" * 100)
+    assert bm._brand({"BrandName": "X\n[unsafe](bogus)"}) == "Xunsafebogus"
+    assert not bm._brand({"BrandName": 17})
+
+
+@pytest.mark.parametrize("drift", ["new-session", "other-uid", "guest", "replaced", "remote"])
+def test_no_sample_disclosure_on_session_or_owner_change(local, drift):
+    session = local.session
+    if drift == "new-session":
+        local.session = b"changed"
+    if drift == "other-uid":
+        local.uid += 1
+    if drift == "guest":
+        local.get_devices.return_value = [device(UserType=2)]
+    if drift == "replaced":
+        local.get_devices.return_value = [device(DMAC="02123456789b")]
+    if drift == "remote":
+        local.get_devices.return_value = [device(CODE)]
+    with pytest.raises(StaleSelection):
+        bm._owned_request(local, TARGET, UID, session, bm.cloud_candidates, "deadbeef")
+    local.request.assert_not_called()
+
+
+@pytest.fixture
+def toggled(local, monkeypatch):
+    """Two independently supplied catalogs with known trial keys."""
+    waves = [
+        WAVE, {**WAVE, "Key": "ar24_f1", "HexCode": "DADA"},
+        {**WAVE, "Key": "ah24_f1", "HexCode": "DEAF"},
+    ]
+    local_profile = {**LOCAL, "OnOffType": 1, "IRWaveList": waves}
+    cloud_profile = {
+        **CLOUD, "OnOffType": 1, "IRKeyList": waves, "BrandName": "Example",
+    }
+    features = {**FEATURES, "power_toggle": True,
+                "modes": {"cool": FEATURES["modes"]["cool"], "heat": FEATURES["modes"]["cool"]}}
+    monkeypatch.setattr(bm, "_database", lambda: {CODE: local_profile})
+    monkeypatch.setattr(bm, "_profiles", lambda: {CODE: features})
+    local.request.return_value = reply(zipped(cloud_profile))
+    return cloud_profile
+
+
+def test_cloud_check_never_transmits(local, toggled):
+    details = bm._owned_request(local, TARGET, UID, local.session, bm.load_binding, CODE)
+    assert details.toggle and details.brand == "Example"
+    assert details.trials == {"cool": b"TEST|01|DADA", "heat": b"TEST|01|DEAF"}
+    local.send_control.assert_not_called()
+
+
+def test_mismatched_trial_key_not_offered(local, toggled):
+    keys = toggled["IRKeyList"]
+    changed = [keys[0], {**keys[1], "HexCode": "BAAD"}, keys[2]]
+    local.request.return_value = reply(zipped({**toggled, "IRKeyList": changed}))
+    assert bm.load_binding(local, 9, CODE).trials == {"heat": b"TEST|01|DEAF"}
+
+
+@pytest.mark.parametrize("operation", ["test", "bind", "cool", "heat"])
+async def test_toggle_requires_extra_consent(coordinator, local, toggled, operation):
+    reviewed = bm.load_binding(local, 9, CODE)
+    with pytest.raises(StaleSelection):
+        await bm.apply(coordinator, "9", TARGET, CODE, operation, UID, reviewed=reviewed,
+                       confirm_running=True)
+    local.send_control.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["test", "cool", "heat"])
+@pytest.mark.parametrize("blocked", ["no_consent", "stopped", "cached_off", "changed", "old_session"])
+async def test_trial_refused_if_state_or_review_changed(
+    coordinator, local, toggled, operation, blocked
+):
+    reviewed = bm.load_binding(local, 9, CODE)
+    coordinator.data["9"]["on"] = blocked != "cached_off"
+    local.get_devices.return_value = [device(on=blocked != "stopped")]
+    if blocked == "changed":
+        local.request.return_value = reply(zipped({**toggled, "LocalAnalysePara": "FFFF"}))
+    with pytest.raises(StaleSelection):
+        await bm.apply(
+            coordinator, "9", TARGET, CODE, operation, UID, reviewed=reviewed,
+            confirm_running=blocked != "no_consent", confirm_toggle=True,
+            reviewed_session=b"old" if blocked == "old_session" else local.session,
+        )
+    local.send_control.assert_not_called()
+
+
+@pytest.mark.parametrize("operation,expected", [
+    ("test", b"TEST|01|CAFE"), ("cool", b"TEST|01|DADA"), ("heat", b"TEST|01|DEAF"),
+])
+async def test_one_supervised_trial(coordinator, local, toggled, operation, expected):
+    reviewed = bm.load_binding(local, 9, CODE)
+    coordinator.data["9"]["on"] = True
+    local.get_devices.return_value = [device(on=True)]
+    await bm.apply(coordinator, "9", TARGET, CODE, operation, UID, reviewed=reviewed,
+                   confirm_running=True, confirm_toggle=True)
+    local.send_control.assert_called_once()
+    command = local.send_control.call_args.args[0]
+    assert command[40] == 1
+    assert command[43:] == bytes(4) + expected
+    assert coordinator.data["9"]["online"] is False
+
+
+async def test_toggle_binding_is_not_a_trial(coordinator, local, toggled):
+    reviewed = bm.load_binding(local, 9, CODE)
+    local.get_devices.side_effect = [[device()], [device(CODE)]]
+    await bm.apply(coordinator, "9", TARGET, CODE, "bind", UID,
+                   reviewed=reviewed, confirm_toggle=True)
+    local.send_control.assert_called_once()
+    assert local.send_control.call_args.args[0][40] == 8
+    assert coordinator.async_set_updated_data.call_args.args[0]["9"]["remote_id"] == CODE
+
+
+@pytest.mark.parametrize("action,consent", [
+    ("cool", True), ("heat", False), ("toggle_test", True), ("bind", False), ("bind", True)
+])
+async def test_toggle_ha_review(hass, enable_custom_integrations, local, toggled, action, consent):
+    entry = MockConfigEntry(domain=DOMAIN, data={"account": "test@example.invalid", "password": "fake"})
+    entry.add_to_hass(hass)
+    running = action != "bind"
+    before = device(on=running)
+    local.get_devices.return_value = [before]
+    with (
+        patch.object(SwitcherClient, "poll", return_value={}),
+        patch.object(SwitcherClient, "start_listener"),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        co = entry.runtime_data
+        co.data = {"9": {**SwitcherClient.device_state(before), "device_pwd": "fake"}}
+        flow = hass.config_entries.options
+        fid = (await flow.async_init(entry.entry_id))["flow_id"]
+
+        async def step(**data):
+            return await flow.async_configure(fid, data)
+
+        with patch.object(co, "client", local):
+            await step(next_step_id="breeze_match")
+            await step(device="9", mode="cool", hex_code="cafe")
+            candidate = await step(profile=CODE)
+            assert candidate["description_placeholders"]["vendor"] == "—"
+            local.request.assert_not_called()
+            verified = await step(action="check")
+            assert "Example" in verified["description_placeholders"]["vendor"]
+            local.request.assert_called_once()
+            review = await step(action=action)
+            assert review["step_id"] == "breeze_confirm"
+            local.send_control.assert_not_called()
+            local.get_devices.side_effect = [[before], [device(CODE)]]
+            result = await step(
+                confirm_device="9", confirm_profile=CODE, confirm=True, present=True,
+                confirm_toggle=consent, **({"confirm_running": True} if running else {})
+            )
+            assert result["reason"] == (
+                ("breeze_test_sent" if running else "breeze_bound") if consent else "cancelled"
+            )
+            assert local.send_control.call_count == int(consent)
+        await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()

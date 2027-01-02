@@ -353,3 +353,77 @@ async def test_label_cannot_change_other_saved_routes(hass, account):
     assert entry.options == {"lan": {"77": {"mode": "local"}}}
     hass.config_entries.async_update_entry(entry, options={})
     await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize("code", sorted(onboarding.PRODUCTS))
+async def test_browser_label_check_for_every_model(hass, account, hass_admin_user, code):
+    from custom_components.switcher_cloud import panel
+    from custom_components.switcher_cloud.devices import PANEL_LINES
+
+    entry, listen, poll = account
+    co = entry.runtime_data
+    co.data = {}
+    connection = MagicMock(user=hass_admin_user)
+    msg = {"id": 31, "entry": entry.entry_id, "mac": MAC}
+
+    def check(result):
+        panel.label_command(hass, connection, msg)
+        connection.send_result.assert_called_with(31, result)
+
+    check({"status": "waiting"})
+    lines = PANEL_LINES.get(code, [0])
+    for line, kind in enumerate(lines, start=int(code in PANEL_LINES)):
+        key = f"42_L{line}" if line else "42"
+        co.data[key] = SwitcherClient.device_state({
+            "DID": 42, "DeviceType": code, "UserType": 1, "DMAC": MAC,
+            "LineType": kind, "LineNo": line,
+        })
+    check({"status": "matched", "model": onboarding.PRODUCTS[code],
+           "owner": True, "keys": sorted(co.data)})
+    co.data[key]["_lan_restored"] = True
+    check({"status": "ambiguous"})
+    del co.data[key]["_lan_restored"]
+    co.data["43"] = {**TOUCH, "did_int": 43}
+    check({"status": "ambiguous"})
+    co.lan.cloud_available = False
+    check({"status": "unavailable"})
+    assert MAC not in str(connection.send_result.call_args_list)
+    listen.assert_not_awaited()
+    poll.assert_not_called()
+
+
+@pytest.mark.parametrize("decision", ["start", "cancel", "role", "expired"])
+async def test_onwall_monitor_optin_and_forget_without_refresh(hass, account, decision, monkeypatch):
+    entry, listen, poll = account
+
+    async def simulated(callback):
+        callback(frame(), HOST)
+
+    listen.side_effect = simulated
+    _, submit = await begin(hass, account, "onwall_listen")
+    review = await submit(device="42", listen=True, monitor=True)
+    assert review["step_id"] == "confirm_monitor"
+    assert review["description_placeholders"] == {
+        "device": "42", "host": HOST, "local_id": "000abc",
+    }
+    assert not entry.options
+    if decision == "role":
+        entry.runtime_data.data["42"]["owner"] = True
+    if decision == "expired":
+        monkeypatch.setattr(onboarding, "monotonic", lambda: float("inf"))
+    done = await submit(confirm=decision != "cancel")
+    if decision == "start":
+        assert done["type"] == "create_entry"
+        await hass.async_block_till_done()
+        assert entry.options == {"onwall_monitor": {
+            "42": {"dmac": MAC, "host": HOST, "device_id": "000abc", "owner": False},
+        }}
+        entry.runtime_data.data.clear()
+        _, remove = await begin(hass, account, "stop_monitor")
+        assert (await remove(device="42", confirm=True))["type"] == "create_entry"
+        await hass.async_block_till_done()
+    else:
+        assert done["reason"] == ("cancelled" if decision == "cancel" else "stale")
+    assert not entry.options
+    listen.assert_awaited_once()
+    poll.assert_not_called()

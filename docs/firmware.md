@@ -44,7 +44,8 @@ The [REA investigation](verification.md) describes the iOS 2.59 artifact and sup
 | Installed version | `OGEDeviceModel.paraDeiviceModelOfGroupDevieListV3` reads `FirmwareVersion` at `0x100237504`. The two hex bytes become decimal major and minor components with the minor padded to two places. For instance `0110` renders as `1.16`. |
 | Publication date | `OGEAPIGetFirmwarePublicDateRequest.getSendData` at `0x1000799a4` reads one device parameter, `0x0113`, via `0x0E02` with DID relevance. The response handler at `0x100331044` reads a UTF-8 string with null padding. |
 | Service selection | `OGESmartSDK.serializServiceConfigNode` at `0x10029e310` selects the `PAPIMDS` service's external URL for this operation. |
-| Catalog | `FirmwareInfoCache.checkFirmwareVersionWitType` at `0x1003b7a84` selects the catalog key and type. The GET at `0x1003b7bc8` uses `getFirmwareVersion` with `version=0`, the key, the type and `Status=1`. The result must supply `version` and `hashValue`. Only the version is exposed. |
+| Catalog | `FirmwareInfoCache.checkFirmwareVersionWitType` at `0x1003b7a84` selects the catalog key and type. The GET at `0x1003b7bc8` uses `getFirmwareVersion` with `version=0`, the key, the type and `Status=1`. The result must supply `version` and `hashValue`. HA exposes the version and an optional numeric size. |
+| Catalog size | `FirmwareVersionModel.modelObjectWithDictionary` reads `size` at `0x10037dcb4`, converts it to a long at `0x10037dcdc` and calls `setSize` at `0x10037dce8`. The units remain unverified. |
 | Version comparison | `AdditionalSettingsViewController` at `0x1002c7e18`–`0x1002c8580` selects the first image's version for dual-image products. `compareVersion:to:` at `0x1002c8864` compares numeric components. |
 | Other products | The V4 branch at `0x1002c831c`–`0x1002c8388` reads direction. The NoDirection and BathHeater settings controllers repeat the same four comparisons. Panel and Breeze settings display the installed version. |
 | Local transfer | `updateFirmwareTap` at `0x1002c5c1c` checks `isLocal` and displays `DeviceNotLocal` on failure. `startTransmitFirmware` at `0x1002c6444` opens a phone-side TFTP server and dispatches only the four products above. |
@@ -57,4 +58,24 @@ The fixtures in `tests/test_firmware.py` cover all identified product codes, sha
 
 Use **Switcher Cloud → Firmware review for all devices** (`switcher_cloud.firmware_inventory`) with `config_entry_id`. This administrator action reads the existing inventory once per physical device, including shared devices and offline rows. It never sends a device command. If `check_latest` is explicitly enabled, the integration checks up to seven public catalog slots once each, regardless of device count. A changed account or inventory cancels the review.
 
+Both firmware actions return `primary_size_raw` and `secondary_size_raw` for freshly checked catalog slots with a valid version and a positive 32-bit size. Missing, malformed or cached-only sizes appear as null. These values come from the advisory catalog. HA discards them after returning the response.
+
 The review distinguishes absent catalogs, unrecognized installed versions, incomplete image pairs, conflicting versions and primary versions that appear newer. The public catalog uses HTTP. It cannot establish file authenticity or hardware compatibility. The app uses a local file server for the transfer, with a single image for S201 and a separate two-file path for S202, S203 and S204. The integration never downloads a file, opens a file server or authorizes a flash. This is a remaining feature gap.
+
+## Installed version changes
+
+Administrators can enable `switcher_cloud.firmware_history` per account. Tracking is off by default. It uses only the existing cloud account inventory. No firmware file, catalog check, additional polling or device connection is involved. All recognized models can participate, including shared devices and offline devices that still have a version in the inventory. HA tracks a panel once across all its lines.
+
+```yaml
+action: switcher_cloud.firmware_history
+data:
+  config_entry_id: YOUR_SWITCHER_ENTRY
+  action: start
+  confirm: true
+```
+
+The first observation establishes a baseline silently. To review it, run the same action with `action: list` and omit `confirm`. The response contains the tracked devices and the newest 20 changes by default. Use `limit` from 1 to 100. The `observed_at` field is the Unix timestamp in seconds when HA first observed that version. It cannot establish the actual installation time. Missing versions retain the last recognizable value. A changed device identity or change in ownership starts a fresh baseline. Loss of access removes that device's history on the next successful inventory update.
+
+After recording a numeric version change, HA fires `switcher_cloud_firmware_changed` with `config_entry_id`, the HA registry `device_id`, `device_type`, `previous`, `current`, `direction` (`higher` or `lower`) and `observed_at`. Use that event to trigger notifications. Event listeners and the HA recorder can see these fields. Account credentials, product names, vendor device IDs and network addresses are omitted. Restoring saved versions at startup is silent, including changes detected while HA was offline.
+
+Home Assistant keeps the current baseline and up to 100 changes in private integration storage for each opted-in account. Run `action: stop` with `confirm: true` to stop tracking and clear that storage. Deleting the configuration entry also removes it. This does not delete already recorded events, notifications or backups.

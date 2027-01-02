@@ -21,6 +21,7 @@ from .devices import PRODUCTS, Family, classify_line, model_code
 from .firmware import cached_version, display_version
 from .history import _months
 from .local_reports import _entity, local_report
+from .onboarding import label_status
 from .sensor import watts
 
 _LOGGER = logging.getLogger(__name__)
@@ -196,6 +197,20 @@ async def report(
     return result
 
 
+@websocket_api.websocket_command({
+    "type": "switcher_cloud/label_status",
+    vol.Required("entry"): str,
+    vol.Required("mac"): vol.All(str, vol.Match(r"^[0-9a-f]{12}\Z")),
+})
+@websocket_api.require_admin
+@callback
+def label_command(hass, connection, msg) -> None:
+    """The browser strips the QR link and sends only the hardware address."""
+    entry = hass.config_entries.async_get_entry(msg["entry"])
+    selected = entry if entry and entry.domain == DOMAIN else None
+    connection.send_result(msg["id"], label_status(selected, msg["mac"]))
+
+
 @websocket_api.websocket_command({"type": "switcher_cloud/overview"})
 @websocket_api.require_admin
 @callback
@@ -239,6 +254,7 @@ async def setup_panel(hass: HomeAssistant) -> None:
         return
     websocket_api.async_register_command(hass, overview_command)
     websocket_api.async_register_command(hass, activity_command)
+    websocket_api.async_register_command(hass, label_command)
     hass.data[_ENTRY_IDS] = set()
 
 

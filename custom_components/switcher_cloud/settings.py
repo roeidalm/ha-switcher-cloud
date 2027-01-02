@@ -35,6 +35,7 @@ from .management import coordinator_for
 
 INDICATORS = {Family.MIX: 0x0C09, Family.CURTAIN: 0x0C15, Family.BATH_HEATER: 0x0C17}
 HEATER_TIMER = 0x0C18
+ON_WALL_DIRECTION = 0x0C19
 MONTHLY_EMAIL = 403
 BREEZE_DISPLAY = 0x0B04
 DISPLAY_UNITS = ("celsius", "fahrenheit")
@@ -197,12 +198,55 @@ async def _settings(co: SwitcherCloudCoordinator, service: str, data: Mapping[st
     did, line = data["did"], data.get("line_no", 0)
     client = co.client
     st = _owned(co, did, line)
+    identity = {k: st.get(k) for k in ("device_type", "line_type", "device_pwd", "dmac")}
 
     def recheck() -> dict:
         fresh = _owned(co, did, line)
-        if any(fresh[k] != st[k] for k in ("device_type", "line_type", "device_pwd")):
+        if any(fresh.get(k) != v for k, v in identity.items()):
             raise StaleSelection
         return fresh
+
+    if service == "mounting_direction" and st["device_type"] == "0321":
+        # S216 uses a separate cloud parameter, never the S201 V4 control.
+        if "direction" in data and not data["confirm"]:
+            raise _invalid("settings_confirm")
+
+        def check_cloud() -> None:
+            row = recheck()
+            if (row.get("cloud_online") is False or row.get("control_mode") == "local"
+                    or co.lan.cloud_available is False):
+                raise _invalid("lan_failed")
+
+        check_cloud()
+        block = client.pwd_block(st["device_pwd"])
+        query = body_read_params(did, client.uid, block, [ON_WALL_DIRECTION])
+
+        async def direction() -> int:
+            check_cloud()
+            reply = await co.hass.async_add_executor_job(
+                lambda: client.read_params(query, relation_did=did)
+            )
+            check_cloud()
+            raw = reply.get(ON_WALL_DIRECTION)
+            if not isinstance(raw, bytes) or len(raw) != 1 or raw[0] not in range(1, 5):
+                raise _invalid("settings_target")
+            return raw[0]
+
+        current = await direction()
+        requested = data.get("direction", current)
+        if current != requested:
+            # The SDK reads one byte but writes a four-byte little-endian value.
+            body = body_write_params(
+                did, client.uid, block, {ON_WALL_DIRECTION: struct.pack("<I", requested)}
+            )
+            await co.hass.async_add_executor_job(client.send_write_params, body, did)
+            for delay in VERIFY_DELAYS:
+                await asyncio.sleep(delay)
+                if await direction() == requested:
+                    break
+            else:
+                raise SwitcherApiError("Unconfirmed On Wall mounting direction")
+        return {"direction": requested}
 
     if service in ("plug_auto_off", "mounting_direction"):
         plug = service == "plug_auto_off"
@@ -294,6 +338,7 @@ async def _settings(co: SwitcherCloudCoordinator, service: str, data: Mapping[st
                 body,
                 lambda fresh: fresh.get("autoclosing") == seconds,
                 relation_did=did,
+                local=("light_auto_off", {"seconds": seconds}),
             )
             if recheck().get("autoclosing") != seconds:
                 raise SwitcherApiError("Unconfirmed light auto-off")

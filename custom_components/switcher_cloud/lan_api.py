@@ -31,6 +31,9 @@ from .devices import (
     is_timed,
     is_water_heater,
     model_code,
+    parse_aircon,
+    parse_curtain,
+    parse_mix_line,
 )
 from .lan_config import MODELS, SL04, LanModel
 from .lan_sl04 import SL04Client
@@ -189,9 +192,19 @@ def can_write(st: dict, op: str, args: dict) -> bool:
         ):
             return False
         if family is Family.MIX:
-            return st["line_type"] == LIGHT_LINE and seconds == 0
+            return st["line_type"] == LIGHT_LINE and (
+                seconds == 0 or (args["on"] and st.get("timed") is True)
+            )
         return family in (Family.PLUG, Family.BATH_HEATER) and (
             seconds == 0 or (args["on"] and is_timed(code) and st.get("timed", True) is True)
+        )
+    if op == "light_auto_off":
+        seconds = args.get("seconds")
+        return (
+            family is Family.MIX and st["line_type"] == LIGHT_LINE
+            and st.get("owner") is True and args.keys() == {"seconds"}
+            and type(seconds) is int and seconds % 60 == 0
+            and (seconds == 0 or 61 * 60 <= seconds <= 1439 * 60)
         )
     if op == "shutdown":
         seconds = args.get("seconds")
@@ -283,6 +296,20 @@ def _power_state(response, st: dict) -> dict:
     return data
 
 
+def _timer_fields(state) -> dict:
+    """Treat the timer block as a unit. Never confirm from partial counters."""
+    if (
+        state.isdelay not in (0, 1) or state.remaining is None
+        or state.secs_on is None or state.autoclosing is None
+        or state.autoclosing > 86400 or state.autoclosing % 60
+    ):
+        return {}
+    return {
+        "remaining": state.remaining, "lasttime": state.lasttime,
+        "secs_on": state.secs_on, "autoclosing": state.autoclosing, "isdelay": state.isdelay,
+    }
+
+
 def _breeze_state(response, st: dict) -> dict:
     raw = _frame(response, 92)
     # Unknown enums are coerced by aioswitcher into plausible defaults.
@@ -304,6 +331,7 @@ def _breeze_state(response, st: dict) -> dict:
         "mode": int(response.mode.value, 16),
         "fan": int(response.fan_level.value, 16),
         "swing": response.swing is ThermostatSwing.ON,
+        **_timer_fields(parse_aircon(raw[75:-4])),
     }
 
 
@@ -319,7 +347,14 @@ async def read(api: SwitcherApi | SL04Client, st: dict) -> dict:
         raw = _frame(light, offset + 1)
         if raw[offset] not in (0, 1) or not isinstance(light.state, DeviceState):
             raise ValueError("Invalid Switcher light state")
-        return {"on": light.state is DeviceState.ON}
+        result = {"on": light.state is DeviceState.ON}
+        if len(raw) in (96, 112, 128, 144, 148):
+            state = parse_mix_line(raw[75:-4], st["line_no"], LIGHT_LINE)
+            if state.on is result["on"]:
+                result.update(_timer_fields(state))
+                if "autoclosing" in result:
+                    result["auto_shutdown_s"] = result["autoclosing"]
+        return result
     if isinstance(api, SL04Client):
         raise TypeError("Mismatched Switcher SL04 client")
     if family is Family.PLUG:
@@ -338,26 +373,72 @@ async def read(api: SwitcherApi | SL04Client, st: dict) -> dict:
         or not isinstance(response.child_lock, ShutterChildLock)
     ):
         raise ValueError("Invalid Switcher shutter state")
-    return {
+    result = {
         "on": response.position > 0,
         "position": response.position,
         "moving_up": response.direction is ShutterDirection.SHUTTER_UP,
         "moving_down": response.direction is ShutterDirection.SHUTTER_DOWN,
         "locked": response.child_lock is ShutterChildLock.ON,
     }
+    if len(raw) in (88, 96, 112, 128, 144, 148):
+        state = (parse_mix_line(raw[75:-4], st["line_no"], CURTAIN_LINE)
+                 if family is Family.MIX else parse_curtain(raw[75:-4]))
+        if state.position == response.position:
+            result.update(calibrated=state.calibrated, shutter_mode=state.shutter_mode)
+    return result
+
+
+async def set_light_timer(api, st: dict, op: str, args: dict, check: Callable[[], object]) -> None:
+    """Use the normal type-2 lighting envelope for a timed run or a per-line limit."""
+    if (
+        st.get("family") != Family.MIX or op not in ("power", "light_auto_off")
+        or not can_write(st, op, args) or (op == "power" and not args["seconds"])
+    ):
+        raise ValueError("Invalid light timer command")
+    line = st["line_no"]
+    if (
+        _light_index(api, st) + 1 != line
+        or not getattr(api, "_token", None)
+        or not re.fullmatch("[0-9a-fA-F]{6}", getattr(api, "_device_id", ""))
+    ):
+        raise ValueError("Unrecognized light circuit")
+    compat = isinstance(api, SL04Client)
+    if compat:
+        timestamp, _ = await api._session()
+    else:
+        if not callable(getattr(api, "_login", None)) or not callable(getattr(api, "_send_packet", None)):
+            raise TypeError("Unsupported LAN library")
+        timestamp, session = await api._login()
+        if not session.successful:
+            raise RuntimeError("No local session")
+    raw = bytes.fromhex(packets.GENERAL_TOKEN_COMMAND.format(
+        timestamp, api._device_id, api._token, packets.SET_LIGHT_PRECOMMAND, f"{line:02x}01",
+    ))
+    if (
+        raw[:8] != bytes.fromhex("fef0000003050102")
+        or raw[-10:] != bytes((0x37, 10, 6, 0, line, 1, 0, 0, 0, 0))
+    ):
+        raise ValueError("Unexpected lighting template")
+    # 0x0a has an on/off byte before the duration. 0x0b sets only the limit.
+    prefix = raw[:-4] if op == "power" else raw[:-10] + bytes((0x37, 11, 5, 0, line))
+    frame = (prefix + args["seconds"].to_bytes(4, "little")).hex()
+    check()
+    reply = await api._exchange(frame) if compat else await api._send_packet("light timer", frame)
+    if not SwitcherBaseResponse(reply).successful:
+        raise RuntimeError("Missing light timer acknowledgment")
 
 
 async def write(api: SwitcherApi | SL04Client, st: dict, op: str, args: dict) -> None:
     """Dispatch once. The caller must confirm with a subsequent read."""
     if not can_write(st, op, args):
         raise ValueError("Unsupported Switcher LAN command or arguments")
-    if op == "power" and st["family"] == Family.MIX:
+    if op == "power" and st["family"] == Family.MIX and not args["seconds"]:
         response = await api.set_light(
             DeviceState.ON if args["on"] else DeviceState.OFF, index=_light_index(api, st)
         )
     elif isinstance(api, SL04Client):
         raise TypeError("Mismatched Switcher SL04 client")
-    elif op == "power":
+    elif op == "power" and st["family"] != Family.MIX:
         response = await api.control_device(
             Command.ON if args["on"] else Command.OFF, minutes=args["seconds"] // 60
         )

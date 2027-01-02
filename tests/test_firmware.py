@@ -403,3 +403,15 @@ async def test_public_catalog_only_allows_known_pairs(coordinator, monkeypatch):
     )
     assert "private" not in repr(result)
     assert "private" not in repr(request.await_args)
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("003000", 3000), (4096, 4096), (0, None), (True, None), (1.0, None),
+    (1 << 32, None), ("1e6", None), ("private", None), ("1" * 1000, None),
+])
+async def test_catalog_size_is_transient_and_bounded(coordinator, catalog, value, expected):
+    catalog.return_value["size"] = value
+    result = await fw._inspect(coordinator, fw.SCHEMA(BOTH))
+    assert result["primary_size_raw"] == result["secondary_size_raw"] == expected
+    cached = await fw._inspect(coordinator, fw.SCHEMA(BASE))
+    assert cached["primary_size_raw"] is cached["secondary_size_raw"] is None

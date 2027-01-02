@@ -382,8 +382,9 @@ async def test_panel_auto_off_targets_the_selected_light_only(hass, co, minutes,
     assert await call(hass, "light_auto_off", **target, minutes=90) == {"minutes": 90}
     co.async_control.assert_not_awaited()
 
-    async def command(did, body, done, *, relation_did):
+    async def command(did, body, done, *, relation_did, local):
         assert did == key and relation_did == 600
+        assert local == ("light_auto_off", {"seconds": minutes * 60})
         assert body == struct.pack("<II32sBHBI", 600, 31, b"*" * 32, 11, 5, line, minutes * 60)
         assert not done(st)
         st["autoclosing"] = minutes * 60
@@ -480,7 +481,7 @@ async def test_plug_auto_off_only_targets_owned_socket(hass, co, minutes, second
     assert row["autoclosing"] == seconds
 
 
-async def test_mounting_v4_only(hass, co):
+async def test_mounting_v4_and_missing_onwall_parameter(hass, co):
     co.data["704"] = {**device(704, "0317"), "mounting_direction": 1}
 
     async def change(key, st, body, field, desired):
@@ -495,6 +496,55 @@ async def test_mounting_v4_only(hass, co):
     assert await call(hass, "mounting_direction", did=704, direction=4, confirm=True) == {
         "direction": 4
     }
+
+
+@pytest.mark.parametrize("value", range(1, 5))
+async def test_onwall_direction_uses_own_parameter_with_asymmetric_width(hass, co, value):
+    request = struct.pack("<II32sHH", 400, 31, b"*" * 32, 1, 0x0C19)
+    initial = 1 if value != 1 else 4
+    co.client.read_params.return_value = {0x0C19: bytes([initial])}
+    assert await call(hass, "mounting_direction", did=400) == {"direction": initial}
+    co.client.read_params.assert_called_once_with(request, relation_did=400)
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "mounting_direction", did=400, direction=value)
+    args = {"did": 400, "confirm": True}
+    await call(hass, "mounting_direction", direction=initial, **args)
+    co.client.send_write_params.assert_not_called()
+    co.client.read_params.side_effect = [
+        {0x0C19: bytes([v])} for v in (initial, initial, value)
+    ]
+    assert await call(hass, "mounting_direction", direction=value, **args) == {"direction": value}
+    co.client.send_write_params.assert_called_once_with(request + struct.pack("<HI", 4, value), 400)
+    co.async_single_setting.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [None, b"", b"\0", b"\5", b"\1\0\0\0", "1"])
+async def test_onwall_unknown_direction_blocks_changes(hass, co, value):
+    co.client.read_params.return_value = {0x0C19: value}
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "mounting_direction", did=400, direction=4, confirm=True)
+    co.client.send_write_params.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [
+    {"owner": False}, {"control_mode": "local"}, {"cloud_online": False}, {"dmac": "changed"},
+])
+async def test_onwall_change_during_read_blocks_write(hass, co, change):
+    def changed(*args, **kwargs):
+        co.data["400"].update(change)
+        return {0x0C19: b"\1"}
+
+    co.client.read_params.side_effect = changed
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "mounting_direction", did=400, direction=4, confirm=True)
+    co.client.send_write_params.assert_not_called()
+
+
+async def test_onwall_unverified_change_never_replayed(hass, co):
+    co.client.read_params.return_value = {0x0C19: b"\1"}
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "mounting_direction", did=400, direction=4, confirm=True)
+    co.client.send_write_params.assert_called_once()
 
 
 @pytest.mark.parametrize("did,line", [(100, 3), (500, 0)])

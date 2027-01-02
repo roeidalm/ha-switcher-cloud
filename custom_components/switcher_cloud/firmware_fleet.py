@@ -16,6 +16,7 @@ from .devices import PRODUCTS, model_code
 from .firmware import (
     CATALOG,
     SECONDARY_CATALOG,
+    _catalog_size,
     _catalog_version,
     _parts,
     cached_version,
@@ -68,12 +69,15 @@ async def review(hass, entry_id, check_latest):
     uid = co.client.uid
     snapshot = _inventory(co)
     pending = {}
+    sizes = {}
     if check_latest:
         for code in sorted({r[0] for r in snapshot.values()}):
             for suffix, catalog in (("", CATALOG), (":2", SECONDARY_CATALOG)):
                 if code in catalog:
                     try:
-                        version = _catalog_version(await webapi.get_catalog(co, *catalog[code]))
+                        record = await webapi.get_catalog(co, *catalog[code])
+                        version = _catalog_version(record)
+                        sizes[code + suffix] = _catalog_size(record)
                     except (SwitcherApiError, OSError):
                         version = None
                     pending[code + suffix] = version
@@ -96,6 +100,7 @@ async def review(hass, entry_id, check_latest):
             "did": did, "model": PRODUCTS[code], "device_type": code,
             "owner": owner, "online": online, "route": route,
             "installed": installed, "primary": primary, "secondary": secondary,
+            "primary_size_raw": sizes.get(code), "secondary_size_raw": sizes.get(f"{code}:2"),
             "image_slots": 2 if code in SECONDARY_CATALOG else int(code in CATALOG),
             "review": _review(code, installed, primary, secondary),
         })

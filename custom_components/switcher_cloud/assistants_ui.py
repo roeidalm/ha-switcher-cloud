@@ -13,6 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from .const import DOMAIN
 from .devices import Family, classify_line
 from .local_reports import _entity
+from .shortcuts import SHORTCUTS, choices
 
 _NEVER_EXPOSED = getattr(exposure, "CLOUD_NEVER_EXPOSED_ENTITIES", frozenset())
 _ASSISTANTS = {
@@ -64,6 +65,9 @@ class AssistantSteps:
                 entities[f"{key}:heater"] = reg.async_get_entity_id(
                     "water_heater", DOMAIN, f"{DOMAIN}_{key}_heater"
                 )
+            for uid, spec in entry.options.get(SHORTCUTS, {}).items():
+                if spec["key"] == key and choices(self.hass, entry, key).get(spec["command"]) == spec:
+                    entities[f"{key}:{uid}"] = reg.async_get_entity_id("button", DOMAIN, uid)
             for slot, entity in entities.items():
                 item = reg.async_get(entity) if entity else None
                 if (

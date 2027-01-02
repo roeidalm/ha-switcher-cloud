@@ -218,3 +218,84 @@ async def test_no_orientation_with_stale_or_missing_data(paired, reading):
             co, "mounting_direction", {"did": 42, "direction": 3, "confirm": True}
         )
     api._send_packet.assert_not_called()
+
+
+BEFORE = {"on": False, "remaining": 0, "secs_on": 0, "autoclosing": 7200, "isdelay": 0}
+RUNNING = dict(BEFORE, on=True, remaining=599, secs_on=1, isdelay=1)
+
+
+@pytest.fixture
+def panel(paired):
+    co, api = paired
+    co.data = {"42_L2": dict(
+        ROW, device_type="0F05", family="mix", line_type=3, line_no=2, timed=True,
+    )}
+    co.lan.account = co.data
+    co.lan.bindings["42"].update(model="0F05", device_key="00", token="A" * 22 + "==")
+    co.client.pwd_block.return_value = bytes(32)
+    api._login.return_value = ("00000000", SimpleNamespace(successful=True))
+    api._device_id, api._token = CFG["device_id"], "11223344"
+    api._send_packet.return_value = b"ack"
+    yield co, api
+    api.set_light.assert_not_awaited()
+    api.control_device.assert_not_awaited()
+
+
+async def test_local_lighting_timer_checks_the_new_countdown(panel):
+    co, api = panel
+    lan._observe.side_effect = [BEFORE, RUNNING]
+    await co.async_set_switch("42_L2", True, run_seconds=600)
+    api._send_packet.assert_awaited_once()
+    assert co.run_hint["42_L2"][0] == 599
+    assert co.data["42_L2"]["remaining"] == 599
+
+
+@pytest.mark.parametrize("minutes", [0, 61, 1439])
+async def test_local_lighting_limit_verifies_without_toggling(panel, minutes):
+    co, api = panel
+    lan._observe.side_effect = [BEFORE, dict(BEFORE, autoclosing=minutes * 60)]
+    result = await settings._settings(
+        co, "light_auto_off",
+        {"did": 42, "line_no": 2, "minutes": minutes, "confirm_disable": not minutes},
+    )
+    assert result == {"minutes": minutes}
+    api._send_packet.assert_awaited_once()
+    assert co.data["42_L2"]["on"] is False
+
+
+@pytest.mark.parametrize("problem", ["short", "changed", "guest", "revoked", "template"])
+async def test_local_lighting_limit_rejects_invalid_preflight(panel, problem, monkeypatch):
+    co, api = panel
+    lan._observe.return_value = BEFORE
+    if problem == "short":
+        lan._observe.return_value = {"on": False}
+    elif problem == "changed":
+        lan._observe.return_value = dict(BEFORE, autoclosing=3660)
+    elif problem == "guest":
+        co.data["42_L2"]["owner"] = False
+    elif problem == "template":
+        monkeypatch.setattr(lan_api.packets, "SET_LIGHT_PRECOMMAND", "3709")
+    else:
+        async def revoked():
+            co.data["42_L2"]["owner"] = False
+            return "00000000", SimpleNamespace(successful=True)
+        api._login.side_effect = revoked
+    with pytest.raises(HomeAssistantError):
+        await settings._settings(co, "light_auto_off", {"did": 42, "line_no": 2, "minutes": 90})
+    api._send_packet.assert_not_awaited()
+
+
+@pytest.mark.parametrize("after", [
+    {"on": True}, dict(RUNNING, isdelay=0), dict(RUNNING, remaining=1), None,
+])
+async def test_uncertain_local_lighting_never_replays_over_cloud(panel, after):
+    co, api = panel
+    co.lan.bindings["42"]["mode"] = "prefer_local"
+    co.data["42_L2"]["control_mode"] = "prefer_local"
+    lan._observe.side_effect = [BEFORE, after, after]
+    if after is None:
+        api._send_packet.side_effect = TimeoutError
+    with pytest.raises(HomeAssistantError) as exc:
+        await co.async_set_switch("42_L2", True, run_seconds=600)
+    assert exc.value.translation_key == "lan_uncertain"
+    api._send_packet.assert_awaited_once()

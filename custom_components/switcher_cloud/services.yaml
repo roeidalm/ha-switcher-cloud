@@ -901,3 +901,31 @@ firmware_inventory:
       default: false
       selector:
         boolean:
+firmware_history:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: switcher_cloud
+    action:
+      default: list
+      selector:
+        select:
+          translation_key: firmware_history_action
+          options:
+            - list
+            - start
+            - stop
+    confirm:
+      default: false
+      selector:
+        boolean:
+    limit:
+      default: 20
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box
+          step: 1

@@ -30,6 +30,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from .coordinator import SwitcherCloudConfigEntry, SwitcherCloudCoordinator
 from .devices import ENERGY_FAMILIES, Family, format_duration, model_code
 from .entity import ClockData, LocalClock, SwitcherCloudEntity
+from .onwall_monitor import setup_monitor
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -178,6 +179,7 @@ async def async_setup_entry(
 
     _discover()
     entry.async_on_unload(coordinator.async_add_listener(_discover))
+    setup_monitor(hass, entry, async_add_entities)
 
 
 def _migrate_power_sensors(hass: HomeAssistant, entry: SwitcherCloudConfigEntry) -> None:

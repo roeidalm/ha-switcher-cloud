@@ -14,6 +14,7 @@ PLATFORMS: list[Platform] = [
     Platform.NUMBER,
     Platform.CLIMATE,
     Platform.UPDATE,
+    Platform.BUTTON,
 ]
 
 CONF_ACCOUNT = "account"

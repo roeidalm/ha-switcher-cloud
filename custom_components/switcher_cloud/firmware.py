@@ -92,6 +92,14 @@ def _catalog_version(record: object) -> str:
     raise SwitcherApiError("Incomplete firmware catalog entry")
 
 
+def _catalog_size(record: dict) -> int | None:
+    """Expose only a bounded positive size from a validated catalog response."""
+    size = record.get("size")
+    if isinstance(size, str) and re.fullmatch(r"[0-9]{1,10}", size):
+        size = int(size)
+    return size if type(size) is int and 0 < size <= 0xFFFFFFFF else None
+
+
 def cached_version(co: SwitcherCloudCoordinator, code: str) -> str | None:
     """Never keep a positive or negative update decision after expiry."""
     cached = co.firmware_catalog.get(code)
@@ -172,6 +180,7 @@ async def _inspect(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dic
         recheck()
 
     pending: dict[str, str | None] = {}
+    sizes: dict[str, int | None] = {}
 
     async def lookup(
         catalog: dict[str, tuple[str, int]], *, secondary: bool = False
@@ -183,7 +192,9 @@ async def _inspect(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dic
             cached = cached_version(co, cache_key)
             return cached, "cached" if cached else "not_requested"
         try:
-            version = _catalog_version(await webapi.get_catalog(co, *catalog[code]))
+            record = await webapi.get_catalog(co, *catalog[code])
+            version = _catalog_version(record)
+            sizes[cache_key] = _catalog_size(record)
         except SwitcherAuthError:
             raise
         except (SwitcherApiError, OSError):
@@ -215,6 +226,8 @@ async def _inspect(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dic
         "catalog_authenticated": False if latest or secondary else None,
         "latest_version": latest,
         "secondary_version": secondary,
+        "primary_size_raw": sizes.get(code),
+        "secondary_size_raw": sizes.get(f"{code}:2"),
         "secondary_status": secondary_status,
         "catalog_consistent": _parts(latest) == _parts(secondary) if latest and secondary else None,
         "update_available": is_newer(latest, installed) if latest and installed else None,
@@ -225,6 +238,10 @@ async def _inspect(co: SwitcherCloudCoordinator, data: Mapping[str, Any]) -> dic
 @callback
 def register_firmware(hass: HomeAssistant) -> None:
     """Register an admin-only version check. No automatic catalog traffic."""
+
+    from .firmware_journal import register_journal
+
+    register_journal(hass)
 
     async def handle(call: ServiceCall) -> dict:
         co = coordinator_for(hass, call.data["config_entry_id"])

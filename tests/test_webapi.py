@@ -148,3 +148,13 @@ async def test_responses_fail_closed(net, status, body):
         await webapi.post(co, PATH, {})
     assert "sample" not in str(exc.value)
     session.detach.assert_called_once()
+
+
+async def test_public_catalog_size_metadata_only(net):
+    co, response, session = net
+    response.body = b'{"version":"1.23","hashValue":"ok","size":1000,"url":"ignore","authCode":"x"}'
+    assert await webapi.get_catalog(co, "S201_2.5", 0) == {
+        "version": "1.23", "hashValue": "ok", "size": 1000,
+    }
+    co.client.web_credentials.assert_not_called()
+    session.request.assert_called_once()

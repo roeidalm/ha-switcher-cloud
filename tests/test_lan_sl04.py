@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 from asyncio import StreamReader
 from base64 import b64encode
 from unittest.mock import AsyncMock, Mock
@@ -15,6 +16,7 @@ from aioswitcher import api as native
 from aioswitcher.device import DeviceState, DeviceType
 
 from custom_components.switcher_cloud import lan, lan_api, lan_config, lan_sl04
+from custom_components.switcher_cloud.devices import PANEL_LINES
 
 NATIVE = next((m for m in DeviceType if m.hex_rep == "0f09"), None)
 CFG = {
@@ -97,7 +99,7 @@ async def test_all_four_circuits_match_native_request_bytes(streams, line, targe
         writer = streams(frame(), frame(), state if target is None else frame())
         async with api as connected:
             if target is None:
-                assert await lan_api.read(connected, st) == {"on": True}
+                assert (await lan_api.read(connected, st))["on"] is True
             else:
                 await lan_api.write(connected, st, "power", {"on": target, "seconds": 0})
         writer.close.assert_called_once()
@@ -115,6 +117,37 @@ async def test_all_four_circuits_match_native_request_bytes(streams, line, targe
     if NATIVE is not None:
         # Native 6.9 and the 6.8 adapter must match, including both logins.
         assert compatibility == await run(lan._connection(st, CFG))
+
+
+@pytest.mark.parametrize(("model", "line"), [
+    (model, n) for model, types in PANEL_LINES.items()
+    for n, kind in enumerate(types, 1) if kind == 3
+])
+@pytest.mark.parametrize("op,seconds", [("power", 600), ("light_auto_off", 0), ("light_auto_off", 86340)])
+async def test_timers_only_change_the_selected_light_line(streams, model, line, op, seconds):
+    st = dict(row(line), timed=True, owner=True, device_type=model)
+    cfg = dict(CFG, model=model)
+    state = frame(144)
+    struct.pack_into("<BiiiB", state, 76 + (line - 1) * 16, 1, 595, 5, 3660, 1)
+    streams(frame(), frame(), state)
+    async with lan._connection(st, cfg) as api:
+        assert await lan_api.read(api, st) == {
+            "on": True, "remaining": 595, "lasttime": 595,
+            "secs_on": 5, "autoclosing": 3660, "auto_shutdown_s": 3660, "isdelay": 1,
+        }
+    args = {"seconds": seconds}
+    if op == "power":
+        args["on"] = True
+    suffix = bytes([0x37, 10, 6, 0, line, 1] if op == "power" else [0x37, 11, 5, 0, line])
+    suffix += struct.pack("<I", seconds)
+    writer = streams(frame(), frame(), frame())
+    check = Mock()
+    async with lan._connection(st, cfg) as api:
+        await lan_api.set_light_timer(api, st, op, args, check)
+    check.assert_called_once()
+    assert writer.write.call_count == 3
+    sent = writer.write.call_args.args[0]
+    assert sent[:-4].endswith(suffix) and int.from_bytes(sent[2:4], "little") == len(sent)
 
 
 @pytest.mark.parametrize("index", [True, -1, 4, 1.0, "3"])

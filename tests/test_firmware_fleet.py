@@ -87,3 +87,18 @@ async def test_dual_slot_refresh_cannot_reuse_failed_image(controller, secondary
     result = await fleet.review(None, "entry", True)
     assert result["devices"][0]["review"] == expected
     assert ("030B:2" in controller.firmware_catalog) == (expected != "incomplete")
+
+
+async def test_advisory_size_is_slot_specific(controller):
+    async def metadata(_co, _key, slot):
+        return {"version": "2.01", "hashValue": "test", "size": 100 + slot}
+
+    fleet.webapi.get_catalog.side_effect = metadata
+    devices = (await fleet.review(None, "entry", True))["devices"]
+    for device in devices:
+        if device["image_slots"] == 2:
+            assert device["primary_size_raw"] == 101 and device["secondary_size_raw"] == 102
+        elif device["image_slots"] == 1:
+            assert device["primary_size_raw"] == 100 and device["secondary_size_raw"] is None
+        else:
+            assert device["primary_size_raw"] is device["secondary_size_raw"] is None

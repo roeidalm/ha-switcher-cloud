@@ -1,4 +1,4 @@
-// Self-contained HA panel. Both websocket commands read only local HA data.
+// Self-contained HA panel. WebSocket queries read only local HA data.
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c =>
   ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
 const num = (v, places = 2) => Number.isFinite(v)
@@ -11,6 +11,38 @@ const duration = seconds => {
   return [Math.floor(n/3600), Math.floor(n/60)%60, n%60].map(v=>String(v).padStart(2,"0")).join(":");
 };
 const settings = "/config/integrations/integration/switcher_cloud";
+
+// Treat the entire label, including any other query fields, as private input.
+// Parse the URL only. Never navigate, fetch it or display the original string.
+function labelMac(value) {
+  if (typeof value !== "string" || value.length>1024 || /\p{C}/u.test(value)) return null;
+  let text=value.trim();
+  if (/^https?:\/\/[^/?#\\\s@]+(?:[/?#]|$)/i.test(text)) {
+    try {
+      const url=new URL(text);
+      if (!url.hostname || url.username || url.password || text.includes("\\") ||
+          url.search.split("&").length>16) return null;
+      const fields=[...url.searchParams].filter(([key])=>key.toLowerCase()==="dmac");
+      if (fields.length!==1) return null;
+      text=fields[0][1];
+    } catch { return null; }
+  }
+  if (!/^(?:[\da-f]{12}|[\da-f]{2}([:-])(?:[\da-f]{2}\1){4}[\da-f]{2}|[\da-f]{4}(?:\.[\da-f]{4}){2})$/i.test(text)) return null;
+  const mac=text.toLowerCase().replace(/[:.-]/g,"");
+  return mac!=="000000000000" && !(parseInt(mac.slice(0,2),16)&1) ? mac : null;
+}
+const canReadPhoto=()=>typeof globalThis.BarcodeDetector==="function" && typeof globalThis.createImageBitmap==="function";
+async function photoMac(file) {
+  if (!canReadPhoto() || !file || !/^image\/(png|jpeg|webp)$/.test(file.type) ||
+      file.size>10*1024*1024) return null;
+  const detector=new BarcodeDetector({formats:["qr_code"]});
+  const bitmap=await createImageBitmap(file);
+  try {
+    if (bitmap.width*bitmap.height>25000000) return null;
+    const found=await detector.detect(bitmap);
+    return found.length===1 && found[0].format==="qr_code" ? labelMac(found[0].rawValue) : null;
+  } finally { bitmap.close(); }
+}
 
 const css = `
 :host{display:block;height:100%;overflow:auto;--paper:#fff;--bg:#f0f5f7;--ink:#153656;--muted:#50677b;
@@ -106,6 +138,12 @@ dialog::backdrop{background:#10253299}dialog p{margin-block:12px}dialog .group{m
 details{border-top:1px solid var(--line);margin-block-start:20px;padding-block:14px;color:var(--muted);font-size:14px}
 summary{cursor:pointer;color:var(--sea);font-size:15px;font-weight:600}
 details p{margin-block:10px;max-width:76ch}
+#label-box .settings{padding:0;background:none}
+#label-box label{flex:1 1 185px;max-width:100%}
+#label-box input{width:100%;max-width:100%}
+#label-box input[type=file]{font-size:13px;padding:7px}
+#label-result{overflow-wrap:anywhere;color:var(--ink)}
+#label-box button[hidden]{display:none}
 .total{gap:13px 20px}.total b{font-size:21px}.total .kwh{font-size:29px}
 .day{font-size:14px}.events,.usage{overflow-wrap:anywhere}
 @media(max-width:860px){.actions{justify-content:flex-start}.runs{max-height:340px}}
@@ -184,6 +222,7 @@ class SwitcherOverview extends HTMLElement {
   }
   set hass(h) {
     const first = !this.h || h.language !== this.h.language || h.connection !== this.h.connection || this.h.user?.id !== h.user?.id;
+    if (first || h.connected===false || h.connection?.connected===false) this.stopLabel();
     this.h = h;
     this.toggleAttribute("dark", !!h.themes?.darkMode);
     if (first && this.isConnected) {
@@ -198,7 +237,7 @@ class SwitcherOverview extends HTMLElement {
           !this.root.activeElement?.matches("input,select") && !this.root.querySelector("dialog[open], details[open]")) this.refresh(true);
     }, 60000);
   }
-  disconnectedCallback() { clearInterval(this.timer); this.generation++; }
+  disconnectedCallback() { clearInterval(this.timer); this.generation++; this.stopLabel(); }
   t(he,en) { return this.he ? he : en; }
   async refresh(quiet = false) {
     const seq = ++this.generation;
@@ -219,6 +258,129 @@ class SwitcherOverview extends HTMLElement {
     }
   }
   current() { return this.items?.find(item => item.id === this.selected); }
+  labelBox() {
+    if (!this.accounts?.length) return "";
+    const t=this.t.bind(this);
+    return `<details id="label-box">
+      <summary>${t("איתור מכשיר בחשבון לפי מדבקה","Find a device by its label")}</summary>
+      <p>${t("בחרו חשבון והזינו את הכתובת או את תוכן קוד ה־QR מהמדבקה. התמונה והקישור נשארים בדפדפן. רק כתובת ה־MAC נשלחת ל־Home Assistant לבדיקה מול הרשימה השמורה. הבדיקה אינה מצרפת מכשיר לרשת או לחשבון.",
+        "Select an account and enter the MAC address or QR text on the label. The photo and link stay in your browser. Only the MAC address goes to Home Assistant to check the cached list. This does not pair a device or grant access.")}</p>
+      <div class="settings">
+        <label>${t("חשבון","Account")}<select id="label-account">
+          ${this.accounts.length>1?`<option value="">${t("בחרו חשבון","Choose an account")}</option>`:""}
+          ${this.accounts.map((account,n)=>`<option value="${n}">#${n+1} · ${esc(account.devices[0]?.name||t("אין מכשירים","No devices"))}</option>`).join("")}
+        </select></label>
+        <label>${t("כתובת MAC או תוכן QR","MAC address or QR text")}<input id="label-input" type="password" dir="ltr" autocomplete="off" spellcheck="false" autocapitalize="none" data-1p-ignore data-lpignore="true"></label>
+        ${canReadPhoto()?`<label>${t("או תמונה של קוד QR יחיד","Or a photo of one QR code")}<input id="label-photo" type="file" accept="image/png,image/jpeg,image/webp"></label>`:""}
+        <button class="primary" id="label-check">${t("בדיקה בחשבון","Check account")}</button>
+        <button id="label-stop" hidden>${t("עצירה","Stop")}</button>
+        <button id="label-refresh" hidden>${t("רענון הלוח","Refresh overview")}</button>
+      </div>
+      <p id="label-result" role="status"></p>
+    </details>`;
+  }
+  stopLabel(clear=true) {
+    const check=this.labelCheck;
+    if (check) {
+      clearTimeout(check.next); clearTimeout(check.expiry);
+      check.connection?.removeEventListener?.("disconnected",check.disconnect);
+      this.labelCheck=null;
+    }
+    const box=this.root.getElementById("label-box");
+    if (!box) return;
+    box.querySelector("#label-check").disabled=false;
+    box.querySelector("#label-stop").hidden=true;
+    if (clear) {
+      for (const input of box.querySelectorAll("input")) input.value="";
+      box.querySelector("#label-result").textContent="";
+      box.querySelector("#label-refresh").hidden=true;
+    }
+  }
+  bindLabel() {
+    const box=this.root.getElementById("label-box");
+    if (!box) return;
+    const field=box.querySelector("#label-input"), file=box.querySelector("#label-photo");
+    const account=box.querySelector("#label-account"), result=box.querySelector("#label-result");
+    const refresh=box.querySelector("#label-refresh"), t=this.t.bind(this);
+    const edit=()=>{
+      this.stopLabel(false);
+      result.textContent="";
+      refresh.hidden=true;
+    };
+    box.ontoggle=()=>{if (!box.open) this.stopLabel();};
+    account.onchange=()=>this.stopLabel();
+    field.oninput=()=>{edit(); if (file) file.value="";};
+    if (file) file.onchange=()=>{edit(); field.value="";};
+    box.querySelector("#label-stop").onclick=()=>this.stopLabel();
+    refresh.onclick=()=>{this.stopLabel(); this.refresh();};
+    box.querySelector("#label-check").onclick=async()=>{
+      if (!box.open || this.labelCheck || !this.isConnected || !this.h) return;
+      const index=account.value, entry=index!=="" && this.accounts[Number(index)]?.entry;
+      if (!entry) {
+        result.textContent=t("יש לבחור חשבון.","Select an account.");
+        return;
+      }
+      const check=this.labelCheck={
+        entry,index,connection:this.h.connection,user:this.h.user?.id,until:Date.now()+600000,
+      };
+      const finish=message=>{
+        if (check!==this.labelCheck) return;
+        this.stopLabel(false);
+        result.textContent=message;
+      };
+      const expire=()=>finish(t("חלפו עשר דקות. הבדיקה הסתיימה.","The ten-minute check has ended."));
+      const active=()=>{
+        if (check!==this.labelCheck) return false;
+        if (!box.open || !box.isConnected || this.h.connection!==check.connection ||
+            this.h.connected===false || check.connection?.connected===false ||
+            this.h.user?.id!==check.user || account.value!==index ||
+            this.accounts?.[Number(index)]?.entry!==entry) {
+          this.stopLabel(); return false;
+        }
+        if (Date.now()>=check.until) {expire(); return false;}
+        return true;
+      };
+      check.disconnect=()=>{if (check===this.labelCheck) this.stopLabel();};
+      check.connection?.addEventListener?.("disconnected",check.disconnect);
+      check.expiry=setTimeout(expire,600000);
+      box.querySelector("#label-check").disabled=true;
+      box.querySelector("#label-stop").hidden=false;
+      refresh.hidden=true;
+      result.textContent=t("בודק את המדבקה…","Checking label…");
+      const photo=file?.files?.[0];
+      let mac=photo ? null : labelMac(field.value);
+      field.value="";
+      if (file) file.value="";
+      if (photo) {
+        try { mac=await photoMac(photo); } catch { mac=null; }
+      }
+      if (!active()) return;
+      if (!mac) return finish(t("לא זוהתה מדבקה תקינה. אפשר להזין את כתובת ה־MAC ישירות.",
+        "Label not recognized. Enter the MAC address directly."));
+      const query=async()=>{
+        if (!active()) return;
+        let data;
+        try {
+          data=await this.h.callWS({type:"switcher_cloud/label_status",entry,mac});
+        } catch { data=null; }
+        if (!active()) return;
+        if (data?.status==="waiting") {
+          result.textContent=t("טרם נמצא ברשימה. בדיקה חוזרת כל 15 שניות למשך עד עשר דקות. סגירת האזור תעצור את הבדיקה.",
+            "Waiting for this device in the list. Checking every 15 seconds for up to ten minutes. Close this section to stop.");
+          check.next=setTimeout(query,15000);
+          return;
+        }
+        if (data?.status==="ambiguous") return finish(t("לא נמצאה התאמה יחידה בחשבון.","No unique match in this account."));
+        if (data?.status!=="matched") return finish(t("רשימת המכשירים אינה זמינה כרגע.","The device list is unavailable."));
+        const role=data.owner===true?t("בבעלותי","Owner"):data.owner===false?t("גישה משותפת","Shared access"):"";
+        const lines=Array.isArray(data.keys)?data.keys.map(k=>String(k).match(/^\d+_L([1-4])$/)?.[1]).filter(Boolean):[];
+        finish([t("נמצא בחשבון","Found in account")+" #"+(Number(index)+1), data.model, role,
+          lines.length?t("ערוצים ","Circuits ")+lines.join(", "):""].filter(Boolean).join(" · "));
+        refresh.hidden=false;
+      };
+      await query();
+    };
+  }
   async load(quiet = false) {
     const item = this.current(), seq = ++this.generation;
     this.busy = !!item;
@@ -433,6 +595,7 @@ class SwitcherOverview extends HTMLElement {
       t("תעריף בש״ח לקוט״ש","Tariff in ₪ per kWh")+" "+num(rate,6)}</p>`;
   }
   render() {
+    this.stopLabel();
     const t=this.t.bind(this), item=this.current(), d=item?.d, a=item?.a ?? this.accounts?.[0];
     const focus = this.root.activeElement?.id;
     const status = !d?.online ? t("לא מחובר","Offline") : d.position != null ? num(d.position)+"%" :
@@ -467,6 +630,7 @@ class SwitcherOverview extends HTMLElement {
         ${a?`<footer><span>${t("מעקב הזמנות","Invitation watch")} <strong>${a.watching?t("פעיל","Active"):t("מושהה","Paused")}</strong></span>
         <span>${t("הזמנות שמורות","Saved invitations")} <strong>${num(a.saved)}</strong></span>
         <span>${t("השעות לפי שעון המערכת","Times use the HA time zone")}</span></footer>`:""}
+      ${this.labelBox()}
       <details><summary>${t("איך לקרוא את הנתונים","Guide to this dashboard")}</summary>
         <p>${t("הנתונים נלקחים ממערכת הבית וממקליט ההיסטוריה שלה. מזג האוויר מוצג לפי חיישן מזג אוויר שמוגדר במערכת. בחירת עמודה בגרף מציגה את הצריכה באותו יום או חודש.",
         "Readings come from Home Assistant and Recorder. Weather uses an existing HA weather entity. Choose a bar to inspect a day or calendar month.")}</p>
@@ -477,6 +641,7 @@ class SwitcherOverview extends HTMLElement {
         <a href="https://github.com/roeidalm/ha-switcher-cloud/blob/main/docs/panel.md" target="_blank" rel="noopener noreferrer">${t("מדריך ללוח, לשליטה קולית ולשימוש ברכב ↗","Dashboard, voice and CarPlay guide ↗")}</a>
         · <a href="https://switcher.co.il/elecost/" target="_blank" rel="noopener noreferrer">${t("הסבר היצרן על עלויות ↗","Switcher’s electricity guide ↗")}</a>
       </details></main></div>`;
+    this.bindLabel();
     this.highlight();
     if (focus) this.root.getElementById(focus)?.focus({preventScroll:true});
   }

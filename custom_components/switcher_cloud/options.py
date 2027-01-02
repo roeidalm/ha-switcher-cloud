@@ -37,11 +37,12 @@ from .onboarding import OnboardingSteps
 from .owner_ui import OwnerSteps
 from .reports_ui import ReportSteps, _number
 from .schedule_ui import ScheduleSteps
+from .shortcuts import ShortcutSteps
 
 
 class ManagementFlow(
     AccountSteps, AssistantSteps, BreezeSteps, EventSteps, LanSteps, OnboardingSteps, OwnerSteps,
-    ReportSteps, ScheduleSteps, OptionsFlow,
+    ReportSteps, ScheduleSteps, ShortcutSteps, OptionsFlow,
 ):
     """Keep transient user lists and invitations in memory during the flow only."""
 
@@ -69,7 +70,9 @@ class ManagementFlow(
             menu_options=[
                 "inventory", "lan", "inbox", "inbox_status", "browse", "sharing", "leave_shared",
                 "nickname", "schedule_devices", "event_options", "reports", "breeze_match",
-                "label", "onwall_listen", "assistants", "owner_device",
+                "label", "onwall_listen",
+                *(["stop_monitor"] if self.config_entry.options.get("onwall_monitor") else []),
+                "assistants", "shortcuts", "owner_device",
             ],
         )
 

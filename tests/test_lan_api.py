@@ -1,5 +1,6 @@
 """Use aioswitcher's real parsers on synthetic frames. No sockets or HA instance."""
 
+import struct
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -153,6 +154,7 @@ async def test_shutter_uses_relative_index_even_when_other_lines_are_absent(api,
     api.get_shutter_state.return_value = SwitcherShutterStateResponse(bytes(data), MODELS[code], index)
     assert await lan_api.read(api, st) == {
         "on": True, "position": 61, "moving_up": False, "moving_down": True, "locked": True,
+        "shutter_mode": "automatic", "calibrated": False,
     }
     api.get_shutter_state.assert_awaited_once_with(index=index)
     api.set_position.return_value = api.stop_shutter.return_value = ACK
@@ -174,7 +176,10 @@ async def test_panel_light_for_each_supported_line(api, code, line):
     data = frame(144)
     data[76 + (line - 1) * 16] = 1
     api.get_light_state.return_value = SwitcherLightStateResponse(bytes(data), MODELS[code], line - 1)
-    assert await lan_api.read(api, st) == {"on": True}
+    assert await lan_api.read(api, st) == {
+        "on": True, "remaining": 0, "lasttime": 0, "isdelay": 0,
+        "autoclosing": 0, "secs_on": 0, "auto_shutdown_s": 0,
+    }
     api.get_light_state.assert_awaited_once_with(index=line - 1)
     api.set_light.return_value = ACK
     await lan_api.write(api, st, "power", {"on": False, "seconds": 0})
@@ -189,6 +194,33 @@ def breeze_frame():
     return data
 
 
+@pytest.mark.parametrize("length", [109, 111])
+async def test_breeze_reads_complete_timer_blocks_only(api, length):
+    data = frame(length)
+    data[75:92] = breeze_frame()[75:92]
+    struct.pack_into("<iiiB", data, 92, 3590, 10, 7200, 1)
+    st = dict(row("0E01"), remote_id="ELEC7022")
+    api.get_breeze_state.return_value = SwitcherThermostatStateResponse(bytes(data))
+    measured = await lan_api.read(api, st)
+    assert measured["remaining"] == 3590 and measured["isdelay"] == 1
+    assert measured["secs_on"] == 10 and measured["autoclosing"] == 7200
+    data[104] = 2
+    api.get_breeze_state.return_value = SwitcherThermostatStateResponse(bytes(data))
+    assert "remaining" not in await lan_api.read(api, st)
+
+
+@pytest.mark.parametrize("length,counters", [
+    (144, (-1, 0, 7200, 1)), (144, (0, -1, 7200, 1)),
+    (144, (0, 0, -1, 0)), (144, (0, 0, 7200, 2)),
+    (144, (0, 0, 7199, 0)), (145, (0, 0, 7200, 0)),
+])
+async def test_unknown_light_status_cannot_authorize_or_confirm_a_timer(api, length, counters):
+    data = frame(length)
+    struct.pack_into("<BiiiB", data, 92, 1, *counters)
+    api.get_light_state.return_value = SwitcherLightStateResponse(bytes(data), MODELS["0F05"], 1)
+    assert await lan_api.read(api, row("0F05", 2)) == {"on": True}
+
+
 async def test_breeze_validates_the_paired_remote_and_preserves_intent(api):
     remote = get_remote("ELEC7022")
     st = dict(row("0E01"), remote_id=remote.remote_id)
@@ -196,6 +228,7 @@ async def test_breeze_validates_the_paired_remote_and_preserves_intent(api):
     assert await lan_api.read(api, st) == {
         "on": True, "mode": 4, "fan": 1, "temperature": 27.5, "target_temp": 26,
         "swing": False, "remote_id": "ELEC7022",
+        "remaining": 0, "lasttime": 0, "isdelay": 0, "autoclosing": 0, "secs_on": 0,
     }
     api.control_breeze_device.return_value = ACK
     args = {"remote": remote, "state": DeviceState.ON, "mode": ThermostatMode.COOL,

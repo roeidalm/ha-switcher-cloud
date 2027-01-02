@@ -6,6 +6,7 @@ import re
 from datetime import UTC, datetime
 
 import voluptuous as vol
+from aioswitcher.api import SWITCHER_TCP_PORT_TYPE1, SWITCHER_TCP_PORT_TYPE2
 from homeassistant.config_entries import ConfigEntryState, ConfigFlowResult
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig
@@ -16,6 +17,8 @@ from .api import SwitcherApiError
 from .const import DOMAIN
 from .devices import PRODUCTS, model_code
 from .firmware import display_version
+from .lan_config import MODELS
+from .lan_discovery import _mac
 
 
 def local_time(epoch: int | None) -> str:
@@ -24,7 +27,25 @@ def local_time(epoch: int | None) -> str:
     return dt_util.as_local(datetime.fromtimestamp(epoch, UTC)).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _device_lines(rows: list[dict]) -> str:
+def _connection_note(row, lan):
+    """Static requirements and saved restart expiry only. Never probe a destination."""
+    code = model_code(row.get("device_type"))
+    if code not in PRODUCTS:
+        return ""
+    model = MODELS.get(code)
+    if not model or code == "0321":
+        return " · UDP"
+    port = SWITCHER_TCP_PORT_TYPE1 if model.protocol_type == 1 else SWITCHER_TCP_PORT_TYPE2
+    credential = " · Key" if model.protocol_type == 1 else " · Token" if model.token_needed else ""
+    note = f" · TCP {port}{credential}"
+    if not _mac(row.get("dmac")):
+        note += " · MAC?"
+    if row.get("owner") and (expires := lan.restart_expiry(str(row["did_int"]))):
+        note += f" · ↻ {local_time(expires)}"
+    return note
+
+
+def _device_lines(rows: list[dict], lan) -> str:
     """One line per physical device. Strip Markdown and links from remote names."""
     devices: dict[int, list] = {}
     for state in rows:
@@ -42,6 +63,7 @@ def _device_lines(rows: list[dict]) -> str:
             source = "—"
         labels.append(
             f"- {online} `{name or 'Switcher'}` · {model} · v{version} · ×{len(circuits)} · {source}"
+            + _connection_note(row, lan)
         )
     return "\n".join(labels) or "—"
 
@@ -162,8 +184,8 @@ class AccountSteps:
             step_id="inventory",
             description_placeholders={
                 "success": "✓" if co.last_update_success and co.lan.cloud_available else "✗",
-                "owned": _device_lines([r for r in rows if r.get("owner")]),
-                "shared": _device_lines([r for r in rows if not r.get("owner")]),
+                "owned": _device_lines([r for r in rows if r.get("owner")], co.lan),
+                "shared": _device_lines([r for r in rows if not r.get("owner")], co.lan),
             },
             data_schema=vol.Schema({}),
             last_step=False,

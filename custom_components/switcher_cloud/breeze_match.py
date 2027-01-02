@@ -38,7 +38,10 @@ def _database():
     return json.loads(Path(BREEZE_REMOTE_DB_FPATH).read_text(encoding="utf-8"))
 
 
-def search(query: str, code: str = "", vendor: set[str] | None = None) -> dict:
+def search(
+    query: str, code: str = "", vendor: set[str] | None = None,
+    mode: str = "", swing: bool = False,
+) -> dict:
     """Require an exact sample. A shared code can match more than one remote."""
     if not re.fullmatch("[A-Za-z0-9_]{0,8}", query):
         raise ValueError("Invalid remote filter")
@@ -46,6 +49,12 @@ def search(query: str, code: str = "", vendor: set[str] | None = None) -> dict:
         k: v for k, v in _profiles().items()
         if _ID.fullmatch(k) and query.upper() in k.upper() and (vendor is None or k in vendor)
     }
+    if mode or swing:
+        profiles = {
+            k: v for k, v in profiles.items()
+            if any((not mode or mode == name) and (not swing or details.get("swing"))
+                   for name, details in v["modes"].items())
+        }
     if code:
         target = _signal(code, maximum=256).hex().upper()
         database = _database()
@@ -63,8 +72,18 @@ def _read(client, did, command, tail):
     )
 
 
-def cloud_candidates(client, did: int, sample: str) -> set[str]:
+def _brand(item: dict) -> str:
+    """Only a short display string from the vendor. Never infer a brand from the ID."""
+    value = item.get("BrandName")
+    if not isinstance(value, str) or not 0 < len(value) <= 64:
+        return ""
+    return "".join(c for c in value if c.isalnum() or c in " .-").strip()
+
+
+def cloud_candidates(client, did: int, sample: str, brand: str = "") -> set[str]:
     """Match an already captured IRValueV2 payload, never a catalog HexCode."""
+    if len(brand) > 64 or any(not c.isalnum() and c not in " .-" for c in brand):
+        raise ValueError("Invalid manufacturer")
     raw = _signal(sample, maximum=2048)
     result = _read(client, did, _MATCH, struct.pack("<BIH", _AC, 0, len(raw)) + raw)
     # NVRemoteAnalyzeManager.dataParser0x1A03 skips the second byte.
@@ -77,6 +96,7 @@ def cloud_candidates(client, did: int, sample: str) -> set[str]:
         item["IRSetID"] for item in matches
         if isinstance(item, dict) and isinstance(item.get("IRSetID"), str)
         and _ID.fullmatch(item["IRSetID"])
+        and (not brand or brand.casefold() in _brand(item).casefold())
     }
 
 
@@ -104,17 +124,22 @@ def _detail(result: bytes) -> dict:
     return profile
 
 
-def _off(profile: dict, waves: str) -> bytes:
+def _wave(profile: dict, waves: str, key: str) -> bytes:
     keys = profile.get(waves)
     if not isinstance(keys, list) or not keys or len(keys) > 4096:
         raise ValueError("Invalid wave catalog")
-    off, = [row for row in keys if row["Key"] == "off"]
-    para = off.get("Para") or profile.get("ProtocolPara")
-    signal = off.get("HexCode")
+    wave, = [row for row in keys if row["Key"] == key]
+    para = wave.get("Para") or profile.get("ProtocolPara")
+    signal = wave.get("HexCode")
     if not isinstance(para, str) or not re.fullmatch(r"[A-Za-z0-9|,\[\]]{1,256}", para):
         raise ValueError("Unsupported IR parameters")
     _signal(signal, maximum=256)
     return f"{para}|{signal}".encode("ascii")
+
+
+# The installed remote library maps ar/ah to cool/heat, and f1 to low fan.
+# Use only exact key matches from the two catalogs. No free-form IR commands.
+_TRIALS = {"cool": "ar24_f1", "heat": "ah24_f1"}
 
 
 @dataclass(frozen=True, repr=False)
@@ -122,12 +147,16 @@ class Binding:
     code: str
     off: bytes
     analysis: bytes
+    toggle: bool
+    brand: str
+    trials: dict[str, bytes]
 
     def body(self, did, uid, pwd_block, operation):
         if len(pwd_block) != 32:
             raise ValueError("Invalid credential size")
-        if operation == "test":
-            return BreezeCommand(bytes(4) + self.off, {}).body(did, uid, pwd_block)
+        if operation == "test" or operation in _TRIALS:
+            signal = self.off if operation == "test" else self.trials[operation]
+            return BreezeCommand(bytes(4) + signal, {}).body(did, uid, pwd_block)
         if operation != "bind":
             raise ValueError("Unknown operation")
         prefix = struct.pack("<B8sHH", _AC, self.code.encode(), len(self.off), len(self.analysis))
@@ -136,24 +165,39 @@ class Binding:
 
 
 def load_binding(client, did: int, code: str) -> Binding:
-    """Only candidates present in both catalogs with identical discrete OFF."""
+    """Both catalogs must agree on remote ID, power behavior and the OFF key."""
     if not _ID.fullmatch(code) or code not in _profiles():
         raise ValueError("Unknown profile")
     local = _database()[code]
-    if local["IRSetID"] != code or local["OnOffType"] != 0:
-        raise ValueError("Cannot guarantee a discrete OFF")
-    off = _off(local, "IRWaveList")
+    kind = local["OnOffType"]
+    if (
+        local["IRSetID"] != code or type(kind) is not int or kind not in (0, 1)
+        or _profiles()[code]["power_toggle"] is not bool(kind)
+    ):
+        raise ValueError("Unrecognized power behavior")
+    off = _wave(local, "IRWaveList", "off")
     cloud = _detail(_read(client, did, _INFO, struct.pack("<8s", code.encode())))
     if (
         cloud.get("IRSetID") != code or str(cloud.get("IRDeviceType")) != str(_AC)
-        or str(cloud.get("OnOffType")) != "0" or _off(cloud, "IRKeyList") != off
+        or str(cloud.get("OnOffType")) != str(kind) or _wave(cloud, "IRKeyList", "off") != off
     ):
         raise ValueError("Vendor and local profile disagree")
     # The app substitutes an empty string for an explicitly empty analysis field.
     analysis = cloud["LocalAnalysePara"]
     if not isinstance(analysis, str) or not re.fullmatch("[0-9A-Fa-f]{0,2048}", analysis):
         raise ValueError("Unsupported local analysis")
-    return Binding(code, off, bytes.fromhex(analysis))
+    trials = {}
+    for mode, command in _TRIALS.items():
+        if mode not in _profiles()[code]["modes"]:
+            continue
+        try:
+            local_signal = _wave(local, "IRWaveList", command)
+            cloud_signal = _wave(cloud, "IRKeyList", command)
+        except (ValueError, LookupError, TypeError):
+            continue
+        if local_signal == cloud_signal and local_signal != off:
+            trials[mode] = local_signal
+    return Binding(code, off, bytes.fromhex(analysis), bool(kind), _brand(cloud), trials)
 
 
 def identity(st: dict) -> tuple:
@@ -200,6 +244,15 @@ def _inventory(client, target):
     if len(matches) != 1 or len(base64.b64decode(matches[0]["WorkStatus"], validate=True)) not in (30, 32):
         raise StaleSelection
     return SwitcherClient.device_state(matches[0])
+
+
+def _owned_request(client, target, uid, session, action, *args):
+    """Guard sample disclosure and metadata reads against ownership and session drift."""
+    if (_uid(client) != uid or client.session != session or not client.session_ready()
+            or identity(_inventory(client, target)) != target
+            or _uid(client) != uid or client.session != session or not client.session_ready()):
+        raise StaleSelection
+    return action(client, target[0], *args)
 
 
 def _retire(co, key, target):
@@ -249,17 +302,23 @@ def _submit(client, did, body, uid, session, deadline, clock):
     client.send_control(body, did)
 
 
-async def apply(co, key, target, code, operation, uid, *, deadline=None):
+async def apply(
+    co, key, target, code, operation, uid, *, deadline=None,
+    confirm_toggle=False, confirm_running=False, reviewed: Binding | None = None,
+    reviewed_session=None,
+):
     """One explicit request. Never retry a test or binding after an ambiguous response."""
-    if operation not in ("test", "bind") or (operation == "bind" and target[2] == code):
+    if operation not in ("test", "bind", *_TRIALS) or (operation == "bind" and target[2] == code):
         raise StaleSelection
     did = target[0]
     client = co.client
     session = client.session
+    if reviewed_session is not None and session != reviewed_session:
+        raise StaleSelection
     execute = co.hass.async_add_executor_job
 
     def current():
-        if (client is not co.client or uid != _uid(client)
+        if (client is not co.client or uid != _uid(client) or session != client.session
                 or (deadline is not None and co.hass.loop.time() >= deadline)):
             raise StaleSelection
         return check_target(co, key, target)
@@ -267,6 +326,14 @@ async def apply(co, key, target, code, operation, uid, *, deadline=None):
     async with co._command_locks.setdefault(key, asyncio.Lock()):
         current()
         binding = await execute(load_binding, client, did, code)
+        running = operation in _TRIALS or (binding.toggle and operation == "test")
+        if (
+            (reviewed is not None and binding != reviewed)
+            or (binding.toggle and (confirm_toggle is not True or reviewed is None))
+            or (running and (confirm_running is not True or reviewed is None))
+            or (operation in _TRIALS and operation not in binding.trials)
+        ):
+            raise StaleSelection
         current()
         fresh = await execute(_inventory, client, target)
         row = current()
@@ -274,14 +341,15 @@ async def apply(co, key, target, code, operation, uid, *, deadline=None):
             raise StaleSelection
         if (
             fresh.get("isdelay") != 0 or type(fresh.get("on")) is not bool
-            or (operation == "bind" and fresh["on"])
+            or (operation == "bind" and (fresh["on"] or row.get("on") is not False))
+            or (running and (not fresh["on"] or row.get("on") is not True))
         ):
             raise StaleSelection
         body = binding.body(did, uid, client.pwd_block(row["device_pwd"]), operation)
         verified = False
         try:
             await execute(_submit, client, did, body, uid, session, deadline, co.hass.loop.time)
-            if operation == "test":
+            if operation != "bind":
                 # The ACK cannot establish the physical state or current IR profile.
                 return
             for pause in (0.4, 1.5):

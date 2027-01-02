@@ -19,17 +19,17 @@ The LAN adapter uses [aioswitcher](https://github.com/TomerFi/aioswitcher). Dire
 | Touch, Mini, V4, V2 ESP and QCA | Power, timed runs, automatic shutoff, readings, schedule list/create/update/delete and UTF-8 rename | 9957 | Login key |
 | Power Plug | Power, readings, finite automatic shutoff, schedule list/create/update/delete and UTF-8 rename | 9957 | Login key |
 | Heater | Power, timed runs, readings | 10000 | Vendor token |
-| Runner, Runner Mini | Position, stop, child lock, readings | 10000 | None |
-| Runner S11, S12 | Shutters and light switches on accessible circuits | 10000 | Vendor token |
-| Light SL01–SL04 and Mini variants in the device list | On/off for accessible circuits | 10000 | Vendor token |
-| Breeze | Basic climate control using an already paired remote, readings | 10000 | None |
+| Runner, Runner Mini | Position, stop, child lock, readings including calibration and shutter mode when reported | 10000 | None |
+| Runner S11, S12 | Shutters, light switching, timed lighting and per-light auto-off | 10000 | Vendor token |
+| Light SL01–SL04 and SL01/SL02 Mini | On/off, timed lighting and per-light auto-off | 10000 | Vendor token |
+| Breeze | Basic climate control using an already paired remote, readings including supported countdown blocks | 10000 | None |
 | On Wall S216 | Passive, one-time diagnostic only. Commands use cloud. | — | — |
 
 Support is experimental. The command adapter covers 18 of the 19 known product identifiers. The On Wall S216 uses a different state layout from the Heater, and aioswitcher 6.8 and 6.9 do not identify it as a supported local model.
 
 On aioswitcher 6.8 the SL04 compatibility client uses the library's token, framing and message helpers for all four circuits. Its optional six-second listener uses the library's datagram parser and the SL04 device identifier from version 6.9. It checks the hardware address against the selected device, accepts only a unique private endpoint and requires a separate vendor token. Hosts with native SL04 support use it directly. These checks have been tested with synthetic broadcasts and simulated devices.
 
-A mixed panel uses the same address for all accessible lines and separate shutter and light indices. Timed lighting and Breeze timers use the cloud. The adapter never rounds a timer to a different duration.
+A mixed panel uses the same address for all accessible lines and separate shutter and light indices. Breeze timer changes still require the cloud. The adapter never rounds a timer to a different duration.
 
 To switch between the two local modes, select **Reuse the saved connection to change modes**. Review and confirm the private address and ID. The key and token stay hidden. A concurrent edit or a changed device identity cancels the operation.
 
@@ -66,6 +66,13 @@ For the six protocol-1 models above, owners can select `transport: local` on `re
 
 The Power Plug supports finite `plug_auto_off` settings of 61 to 1439 whole minutes through a paired route. The unlimited setting is outside the library's range and requires an authorized cloud path. The adapter checks the resulting local timer before confirming a change.
 
+### Lighting timers
+
+A paired light can run for 1–150 whole minutes. A shorter device limit takes precedence. The integration requires a fresh timer block on the selected circuit before sending a local command. A readback must show delay mode and the expected new countdown. A plain on/off reading cannot verify a timed run.
+
+Owners can use `light_auto_off` on the same route. A change requires a current limit that matches the reviewed state, then a matching readback. Disabling still requires explicit confirmation. Neither operation is sent to a shutter line. Incomplete timer fields prevent a local write. Prefer local may fall back to cloud before transmission.
+
+The Switcher 2.59 light control builders at `0x10009381c` and `0x100093cbc` use the absolute line number, a state byte for timed runs only and a four-byte duration in seconds. Local and cloud dispatch appear at `0x1002b3fd4` and `0x1002b419c`. The adapter validates the library's type-2 lighting template before changing the duration or selecting the limit operation. Tests cover every supported light line using simulated streams. Hardware and firmware acceptance remain unverified.
 
 ## Compatibility checks
 
@@ -81,3 +88,16 @@ In the Switcher 2.59 static review, the S201 add and update builders both use a 
 **Configure → On Wall local reading** listens for six seconds only when explicitly requested. The experimental parser checks the model, MAC, length and state layout of the broadcast. It rejects conflicting sources. A matching broadcast may show the relay state and reported watts. This reading is unauthenticated. It is never used to choose a control endpoint or update a relay entity. Missing broadcasts on a routed network do not establish that a device is offline. [Upstream On Wall support discussion](https://github.com/TomerFi/aioswitcher/issues/832).
 
 The local V4 mounting direction path requires a recognized direction in the live state and rechecks the result after writing. A changed direction cancels the request. A paired endpoint with no direction field can use the cloud only under the prefer-local policy and before a local write.
+
+### Optional ongoing On Wall diagnostics
+
+Under **Configure → On Wall local reading**, select **Listen once** and **Review this source for ongoing diagnostic sensors**. Verify the source address and local ID on site before confirming within three minutes. The one-time reading alone saves nothing. Confirmation stores that source, the device identity and the account role. No listener starts without a saved selection.
+
+For each account with eligible On Wall devices, HA listens passively on UDP ports 20003 and 10003 for six seconds, waits six seconds, then repeats. A socket failure delays the next attempt by one minute. The monitor sends no device probe and issues no control command. Broadcasts outside the listening windows or across a routed VPN may be missed.
+
+- **Local relay report** displays the last matching on or off state.
+- **Locally reported power** displays watts, with zero while the relay reports off.
+
+Both readings expire 60 seconds after receipt. An ambiguous source invalidates the reading. HA also clears it if the regular cloud inventory fails, the device is offline, the MAC or model changes, or the account role no longer matches. After recovery a fresh matching broadcast is required. Reconfirm the source if its address changes.
+
+These unauthenticated reports are advisory. They cannot authorize control or change the integration's switch, water heater, or energy readings. Avoid using them for safety decisions. **Configure → Remove On Wall broadcast sensors** forgets the selected source and removes both diagnostic entities, including disabled ones. Previously recorded readings remain subject to HA retention settings. Development tests used simulated packets only.

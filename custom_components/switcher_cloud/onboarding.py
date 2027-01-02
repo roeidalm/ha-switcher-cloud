@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from time import monotonic
 from urllib.parse import parse_qsl, urlsplit
 
 import voluptuous as vol
@@ -11,7 +12,7 @@ from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, Tex
 
 from .account import StaleSelection
 from .api import SwitcherApiError
-from .devices import PRODUCTS, model_code, parse_onwall
+from .devices import PRODUCTS, Family, classify_line, model_code, parse_onwall
 from .lan_config import valid_host
 from .lan_discovery import _mac, listen_type2
 from .lan_ui import _devices
@@ -35,6 +36,57 @@ def label_mac(label: str) -> str | None:
     return _mac(macs[0]) if len(macs) == 1 else None
 
 
+def match_label(rows, mac):
+    """Validate all rows of a physical unit, including shared subsets of a panel."""
+    if not mac or _mac(mac) != mac:
+        return None
+    matching = [st for st in rows.values() if _mac(st.get("dmac")) == mac]
+    if not matching:
+        return None
+    first = matching[0]
+    did = first.get("did_int")
+    code = model_code(first.get("device_type"))
+    owner = first.get("owner")
+    if (type(did) is not int or not 0 < did <= 0xFFFFFFFF or code not in PRODUCTS
+            or type(owner) is not bool):
+        return None
+    keys = []
+    for key, st in rows.items():
+        if (st.get("did_int") != did and _mac(st.get("dmac")) != mac
+                and key != str(did) and not key.startswith(f"{did}_L")):
+            continue
+        line, kind = st.get("line_no", 0), st.get("line_type", 0)
+        if type(line) is not int or type(kind) is not int:
+            return None
+        family = classify_line(code, line, kind)[0]
+        if (
+            st.get("_lan_restored") or st.get("did_int") != did or _mac(st.get("dmac")) != mac
+            or model_code(st.get("device_type")) != code or st.get("owner") is not owner
+            or family is Family.UNKNOWN or st.get("family") != family
+            or family is not Family.MIX and (line or kind)
+            or key != (f"{did}_L{line}" if line else str(did))
+        ):
+            return None
+        keys.append(key)
+    return str(did), code, owner, tuple(sorted(keys))
+
+
+def label_status(entry, mac):
+    """Read only the selected HA account. The caller receives no MAC or QR data."""
+    if entry is None or entry.state is not ConfigEntryState.LOADED or not _mac(mac):
+        return {"status": "unavailable"}
+    co = entry.runtime_data
+    if not co.last_update_success or not co.lan.cloud_available:
+        return {"status": "unavailable"}
+    rows = co.data or {}
+    if not any(_mac(st.get("dmac")) == mac for st in rows.values()):
+        return {"status": "waiting"}
+    if not (match := match_label(rows, mac)):
+        return {"status": "ambiguous"}
+    _, code, owner, keys = match
+    return {"status": "matched", "model": PRODUCTS[code], "owner": owner, "keys": list(keys)}
+
+
 def _s216(data, host, mac):
     """Use the SDK's 94-byte prefix, two-byte length field and known status layout."""
     if (
@@ -51,7 +103,7 @@ def _s216(data, host, mac):
     return (host, DatagramParser(data).get_device_id()), state.on, state.power_raw
 
 
-async def observe(mac):
+async def observe(mac, *, include_source=False):
     """Telemetry is advisory only and can never authorize an address or a command."""
     found = {}
 
@@ -64,7 +116,10 @@ async def observe(mac):
         await listen_type2(receive)
     except OSError:
         return None
-    return next(iter(found.values())) if len(found) == 1 else None
+    if len(found) != 1:
+        return None
+    source, values = next(iter(found.items()))
+    return (source, values) if include_source else values
 
 
 class OnboardingSteps:
@@ -80,17 +135,7 @@ class OnboardingSteps:
         return co.data or {}
 
     def _match_label(self):
-        rows = self._setup_rows()
-        ids = {str(st.get("did_int")) for st in rows.values() if _mac(st.get("dmac")) == self._label}
-        if len(ids) != 1:
-            return None
-        key = ids.pop()
-        row = _devices(rows).get(key) or rows.get(key)
-        if not row or _mac(row.get("dmac")) != self._label:
-            return None
-        if model_code(row.get("device_type")) not in PRODUCTS:
-            return None
-        return key, model_code(row["device_type"]), row.get("owner") is True
+        return match_label(self._setup_rows(), self._label)
 
     async def async_step_label(self, user_input=None):
         errors = {}
@@ -131,7 +176,7 @@ class OnboardingSteps:
         )
 
     async def async_step_label_found(self, user_input=None):
-        key, code, _owner = self._matched
+        key, code, _owner, _keys = self._matched
         if user_input is None:
             return self.async_show_form(
                 step_id="label_found", last_step=False,
@@ -172,10 +217,11 @@ class OnboardingSteps:
         if user_input is None:
             self._onwall_choices = choices
             return self.async_show_form(
-                step_id="onwall_listen", last_step=True,
+                step_id="onwall_listen", last_step=False,
                 data_schema=vol.Schema({
                     vol.Required("device"): vol.In({k: f"On Wall · #{k}" for k in choices}),
                     vol.Required("listen", default=False): bool,
+                    vol.Optional("monitor", default=False): bool,
                 }),
             )
         if user_input["listen"] is not True:
@@ -184,7 +230,8 @@ class OnboardingSteps:
         if key not in choices or choices[key] != self._onwall_choices.get(key):
             return self.async_abort(reason="stale")
         mac, owner = choices[key]
-        result = await observe(mac)
+        self._monitors = dict(self.config_entry.options.get("onwall_monitor", {}))
+        observed = await observe(mac, include_source=True)
         try:
             rows = self._setup_rows()
             if any(_mac(v.get("dmac")) == mac and str(v.get("did_int")) != key for v in rows.values()):
@@ -195,9 +242,68 @@ class OnboardingSteps:
                 return self.async_abort(reason="stale")
         except (StaleSelection, KeyError):
             return self.async_abort(reason="stale")
-        if result is None:
+        if observed is None:
             return self.async_abort(reason="onwall_missing")
+        (host, local_id), result = observed
+        if user_input.get("monitor") is True:
+            self._monitor_key = key
+            self._monitor_until = monotonic() + 180
+            self._source = {"host": host, "device_id": local_id, "owner": owner, "dmac": mac}
+            return await self.async_step_confirm_monitor()
         return self.async_abort(
             reason="onwall_on" if result[0] else "onwall_off",
             description_placeholders={"power": str(result[1])},
         )
+
+    def _save_monitors(self, updated):
+        opts = dict(self.config_entry.options)
+        if self._monitors != opts.pop("onwall_monitor", {}):
+            return self.async_abort(reason="stale")
+        if updated:
+            opts["onwall_monitor"] = updated
+        return self.async_create_entry(title="", data=opts)
+
+    async def async_step_confirm_monitor(self, user_input=None):
+        key, source = self._monitor_key, self._source
+        try:
+            match = match_label(self._setup_rows(), source["dmac"])
+        except StaleSelection:
+            return self.async_abort(reason="unavailable")
+        if (
+            match != (key, "0321", source["owner"], (key,))
+            or monotonic() > self._monitor_until
+            or source["device_id"] in ("000000", "ffffff")
+            or any(other != key and (cfg.get("host") == source["host"]
+                   or cfg.get("device_id") == source["device_id"])
+                   for other, cfg in self._monitors.items())
+        ):
+            return self.async_abort(reason="stale")
+        if user_input is None:
+            return self.async_show_form(
+                step_id="confirm_monitor", last_step=True,
+                description_placeholders={
+                    "device": key, "host": source["host"], "local_id": source["device_id"],
+                },
+                data_schema=vol.Schema({vol.Required("confirm", default=False): bool}),
+            )
+        if user_input["confirm"] is not True:
+            return self.async_abort(reason="cancelled")
+        return self._save_monitors({**self._monitors, key: source})
+
+    async def async_step_stop_monitor(self, user_input=None):
+        if user_input is None:
+            self._monitors = dict(self.config_entry.options.get("onwall_monitor", {}))
+            if not self._monitors:
+                return self.async_abort(reason="onwall_none")
+            return self.async_show_form(
+                step_id="stop_monitor", last_step=True,
+                data_schema=vol.Schema({
+                    vol.Required("device"): vol.In({k: f"On Wall · #{k}" for k in self._monitors}),
+                    vol.Required("confirm", default=False): bool,
+                }),
+            )
+        if user_input["confirm"] is not True:
+            return self.async_abort(reason="cancelled")
+        return self._save_monitors({
+            k: cfg for k, cfg in self._monitors.items() if k != user_input["device"]
+        })

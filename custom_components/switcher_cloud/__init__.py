@@ -10,6 +10,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import SwitcherCloudConfigEntry, SwitcherCloudCoordinator
+from .firmware_journal import async_setup_journal, journal_store
 from .inbox import inbox_store
 from .lan_cache import lan_store
 
@@ -67,6 +68,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntry
 
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await async_setup_journal(hass, entry)
     from .panel import add_panel, remove_panel
 
     await add_panel(hass, entry.entry_id)
@@ -86,6 +88,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: SwitcherCloudConfigEntr
     """Remove this account's saved inbox when its configuration is deleted."""
     await inbox_store(hass, entry.entry_id).async_remove()
     await lan_store(hass, entry.entry_id).async_remove()
+    await journal_store(hass, entry.entry_id).async_remove()
 
 
 async def async_remove_config_entry_device(

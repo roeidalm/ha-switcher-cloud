@@ -16,7 +16,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from . import lan_api
 from .api import SwitcherApiError, SwitcherClient
 from .const import DOMAIN
-from .devices import model_code
+from .devices import Family, model_code
 from .lan_cache import OwnerCache
 from .lan_config import SL04, valid_config
 from .lan_sl04 import SL04Client
@@ -31,6 +31,7 @@ _LAN_ERRORS = (ValueError, RuntimeError, LookupError, OSError, TypeError, struct
 READ_TIMEOUT = 4
 WRITE_TIMEOUT = 8
 VERIFY_DELAYS = (0.25, 0.6, 1.2)
+_TIMER_FIELDS = {"autoclosing", "remaining", "secs_on", "isdelay"}
 Row = dict[str, Any]
 Confirm = Callable[[Row, Row, float], bool]
 
@@ -108,6 +109,9 @@ class LanRouter:
         if rows and self.account is None and not self.co._stopped:
             self.account = rows
             self.cloud_available = False
+
+    def restart_expiry(self, did: str) -> int | None:
+        return self._owners.restart_expiry(did, self.bindings)
 
     def restored(self, key: str, st: Row) -> bool:
         return not self.cloud_available and self._owners.active(key, st, self.bindings)
@@ -333,6 +337,15 @@ class LanRouter:
             except _LAN_ERRORS:
                 raise _error() from None
             check()
+            panel_timer = op == "light_auto_off" or (
+                st["family"] == Family.MIX and op == "power" and args.get("seconds")
+            )
+            if panel_timer:
+                if not _TIMER_FIELDS <= fresh.keys():
+                    return fallback()
+                if op == "light_auto_off" and fresh["autoclosing"] != st.get("autoclosing"):
+                    self._publish(key, before, fresh)
+                    raise _error()
             if op == "power" and args.get("on") and args.get("seconds"):
                 limit = fresh.get("auto_shutdown_s") or fresh.get("autoclosing")
                 if type(limit) is int and 0 < limit < args["seconds"]:
@@ -362,6 +375,8 @@ class LanRouter:
                     attempted = True
                     if op == "mounting_direction":
                         await lan_api.set_direction(api, before, cfg["device_id"], args, check)
+                    elif panel_timer:
+                        await lan_api.set_light_timer(api, before, op, args, check)
                     else:
                         await lan_api.write(api, before, op, args)
             except OSError:
@@ -383,6 +398,11 @@ class LanRouter:
                     continue
                 check()
                 if op == "mounting_direction" and "mounting_direction" not in fresh:
+                    continue
+                if panel_timer and (
+                    not _TIMER_FIELDS <= fresh.keys()
+                    or (op == "power" and fresh["isdelay"] != 1)
+                ):
                     continue
                 matched = confirm(before, current, started)
                 self._publish(key, current, fresh)

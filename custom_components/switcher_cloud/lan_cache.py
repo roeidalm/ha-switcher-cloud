@@ -175,6 +175,17 @@ class OwnerCache:
                 return
             self.snapshot = data
 
+    def restart_expiry(self, did: str, configs: dict) -> int | None:
+        """Inspect an existing enrollment without extending it or restoring a device."""
+        if not self._fresh() or not (pair := _pairings(configs).get(did)):
+            return None
+        for key, stored in self.snapshot["owners"].items():
+            if key == did or key.startswith(f"{did}_L"):
+                revision = stored.get("pair") if isinstance(stored, dict) else stored
+                if revision == pair:
+                    return self.snapshot["checked"] + _TTL
+        return None
+
     def active(self, key: str, row: dict, configs: dict) -> bool:
         return bool(
             row.get("_lan_restored") is True

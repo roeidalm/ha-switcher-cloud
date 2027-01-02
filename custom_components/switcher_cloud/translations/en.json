@@ -136,6 +136,16 @@
       },
       "line_time_remaining": {
         "name": "Line {n} remaining time"
+      },
+      "onwall_lan_relay": {
+        "name": "Local relay report",
+        "state": {
+          "on": "On",
+          "off": "Off"
+        }
+      },
+      "onwall_lan_watts": {
+        "name": "Locally reported power"
       }
     },
     "water_heater": {
@@ -166,6 +176,50 @@
     "update": {
       "firmware": {
         "name": "Firmware"
+      }
+    },
+    "button": {
+      "turn_on": {
+        "name": "{target} · Turn on"
+      },
+      "turn_off": {
+        "name": "{target} · Turn off"
+      },
+      "open_cover": {
+        "name": "{target} · Open"
+      },
+      "close_cover": {
+        "name": "{target} · Close"
+      },
+      "stop_cover": {
+        "name": "{target} · Stop"
+      },
+      "half_open": {
+        "name": "{target} · Open to 50%"
+      },
+      "run_5": {
+        "name": "{target} · Run for 5 min"
+      },
+      "run_10": {
+        "name": "{target} · Run for 10 min"
+      },
+      "run_15": {
+        "name": "{target} · Run for 15 min"
+      },
+      "run_20": {
+        "name": "{target} · Run for 20 min"
+      },
+      "run_30": {
+        "name": "{target} · Run for 30 min"
+      },
+      "run_45": {
+        "name": "{target} · Run for 45 min"
+      },
+      "run_60": {
+        "name": "{target} · Run for 60 min"
+      },
+      "run_90": {
+        "name": "{target} · Run for 90 min"
       }
     }
   },
@@ -295,6 +349,15 @@
     },
     "group_partial": {
       "message": "Some group actions were not confirmed. Inspect each device before trying again."
+    },
+    "firmware_confirm": {
+      "message": "Confirm starting tracking or stopping and deleting the history."
+    },
+    "firmware_storage": {
+      "message": "Could not access the firmware history. Check Home Assistant storage."
+    },
+    "shortcut_unavailable": {
+      "message": "Check the target and permissions. Wait for any previous press to finish."
     }
   },
   "services": {
@@ -894,8 +957,8 @@
       }
     },
     "mounting_direction": {
-      "name": "V4 wall orientation",
-      "description": "Read or change the numbered installation direction on an owned V4. Leave direction empty to read.",
+      "name": "Wall orientation for V4 or On Wall",
+      "description": "Owners can read the direction or select 1–4 and confirm a change. On Wall uses an experimental cloud setting and requires a valid read first.",
       "fields": {
         "config_entry_id": {
           "name": "Switcher account"
@@ -1000,6 +1063,24 @@
           "name": "Check both image versions when listed"
         }
       }
+    },
+    "firmware_history": {
+      "name": "Track installed firmware versions",
+      "description": "Compare versions from existing inventory updates. Changes trigger Home Assistant events. Stopping deletes saved history. No device requests.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Switcher account"
+        },
+        "action": {
+          "name": "Action"
+        },
+        "confirm": {
+          "name": "Confirm starting or stopping tracking"
+        },
+        "limit": {
+          "name": "Maximum number of recent changes"
+        }
+      }
     }
   },
   "issues": {
@@ -1028,7 +1109,9 @@
           "owner_device": "Remove a device I own",
           "label": "Add by device label",
           "onwall_listen": "On Wall local reading",
-          "assistants": "CarPlay and voice assistants"
+          "assistants": "CarPlay and voice assistants",
+          "shortcuts": "Shortcut buttons",
+          "stop_monitor": "Remove On Wall broadcast sensors"
         }
       },
       "inbox": {
@@ -1123,7 +1206,7 @@
       },
       "inventory": {
         "title": "My devices and permissions",
-        "description": "Last account update succeeded · {success}\n\n● Online · ○ Offline · Firmware version · Number of accessible circuits\n\n**Owned by me**\n\n{owned}\n\n**Shared with me or without admin rights**\n\n{shared}\n\nThis view uses the last account update. Continue to return to the menu."
+        "description": "Last account update succeeded · {success}\n\n● Online · ○ Offline · Firmware · Circuits · Source\n\n**Owned by me**\n\n{owned}\n\n**Shared with me or without admin rights**\n\n{shared}\n\n**Local setup**\n\nTCP shows the required private port, Key the login key and Token the vendor token. You also need the private IP and local ID. UDP indicates passive readings only. MAC? indicates missing or invalid discovery data. ↻ shows when saved owner access expires after an offline restart. Shared access needs the cloud. This screen uses cached data and does not test connectivity."
       },
       "inbox_status": {
         "title": "Invitation watch and saved copies",
@@ -1253,7 +1336,10 @@
           "query": "Part of a profile ID",
           "hex_code": "Decoded HexCode for offline lookup",
           "vendor_sample": "Captured IRValueV2 for cloud lookup",
-          "share_sample": "Send this sample and device ID to Switcher"
+          "share_sample": "Send this sample and device ID to Switcher",
+          "mode": "Required operating mode",
+          "swing": "Require swing in the selected mode or any mode if none selected",
+          "brand": "Manufacturer reported with the vendor sample (optional)"
         }
       },
       "breeze_select": {
@@ -1265,7 +1351,7 @@
       },
       "breeze_detail": {
         "title": "Compare remote capabilities",
-        "description": "**{profile}** · Power buttons {power} · {temperature}\\n\\n{modes}\\n\\nTesting and replacement require an owned controller, cloud access and a separate OFF command.",
+        "description": "**{profile}** · Power buttons {power} · {temperature}\n\n{modes}\n\nVendor match {vendor}. Checking the catalog sends the controller and profile IDs to Switcher without transmitting IR. Mode tests and toggle profiles require this check.",
         "data": {
           "action": "Next step"
         }
@@ -1277,7 +1363,9 @@
           "confirm_device": "Enter the controller ID",
           "confirm_profile": "Enter the selected profile ID exactly",
           "present": "I am next to the AC and authorized to do this",
-          "confirm": "Confirm this single action"
+          "confirm": "Confirm this single action",
+          "confirm_toggle": "I understand that a shared power key can turn the AC on or off",
+          "confirm_running": "The AC is running and it is safe to change its mode or power"
         }
       },
       "owner_device": {
@@ -1332,7 +1420,8 @@
         "description": "Listen for six seconds for a matching broadcast. The reading is unverified and is never used for control. Routed VPNs may not carry broadcasts.",
         "data": {
           "device": "On Wall device",
-          "listen": "Listen once"
+          "listen": "Listen once",
+          "monitor": "Review this source for ongoing diagnostic sensors"
         }
       },
       "assistants": {
@@ -1349,6 +1438,43 @@
         "data": {
           "expose": "Expose this entity to the selected assistant",
           "confirm": "Apply the selected exposure setting"
+        }
+      },
+      "shortcuts": {
+        "title": "Shortcut buttons",
+        "description": "Choose a target to create a button. Choose a row marked − to remove a shortcut. Adding or removing a button sends no device commands.",
+        "data": {
+          "device": "HA target or shortcut to remove"
+        }
+      },
+      "shortcut_add": {
+        "title": "Create a shortcut",
+        "description": "**{entity}**\n\nPressing this button sends the chosen command immediately. Anyone allowed to use the button may operate the device. Review voice exposure in HA. To use it in CarPlay, add this button to Quick access in Companion and enable confirmation.",
+        "data": {
+          "command": "Button action",
+          "confirm": "Create this one-touch button"
+        }
+      },
+      "shortcut_remove": {
+        "title": "Remove shortcut",
+        "description": "**{entity}** · {command}\n\nAlso remove any references from your automations and CarPlay.",
+        "data": {
+          "confirm": "Delete this button"
+        }
+      },
+      "confirm_monitor": {
+        "title": "On Wall broadcast sensors",
+        "description": "Device #{device} · {host} · {local_id}\n\nVerify the address and ID on site. HA will store this source and listen for broadcasts while configured. Relay and power values are unauthenticated and may be recorded in HA history. Do not use them for control or safety decisions. Confirmation expires after three minutes.",
+        "data": {
+          "confirm": "Save and start listening"
+        }
+      },
+      "stop_monitor": {
+        "title": "Remove On Wall broadcast sensors",
+        "description": "Forget the source and disable passive monitoring. Previously recorded history follows the retention policy in HA.",
+        "data": {
+          "device": "Monitored device",
+          "confirm": "Remove these diagnostic sensors"
         }
       }
     },
@@ -1422,7 +1548,9 @@
       "onwall_off": "Unverified local reading · off · {power} W",
       "assistant_none": "No compatible entities are registered.",
       "assistant_check": "The exposure setting could not be confirmed. Check Voice assistants in HA.",
-      "assistant_saved": "The selected HA exposure setting was verified."
+      "assistant_saved": "The selected HA exposure setting was verified.",
+      "breeze_catalog_error": "Could not verify the vendor profile against the local catalog. No IR transmitted.",
+      "shortcut_exists": "This button already exists."
     }
   },
   "selector": {
@@ -1557,7 +1685,45 @@
         "back": "Compare another profile",
         "done": "Close without changes",
         "test": "Review a single OFF test",
-        "bind": "Review remote replacement"
+        "bind": "Review remote replacement",
+        "check": "Check this profile against the Switcher catalog",
+        "toggle_test": "Review one shared power button test",
+        "cool": "Review a cooling test at 24 °C, low fan",
+        "heat": "Review a heating test at 24 °C, low fan"
+      }
+    },
+    "breeze_mode": {
+      "options": {
+        "cool": "Cooling",
+        "heat": "Heating",
+        "dry": "Dry",
+        "fan": "Fan",
+        "auto": "Auto"
+      }
+    },
+    "firmware_history_action": {
+      "options": {
+        "list": "Show history",
+        "start": "Start tracking",
+        "stop": "Stop tracking and erase history"
+      }
+    },
+    "shortcut_command": {
+      "options": {
+        "turn_on": "Turn on",
+        "turn_off": "Turn off",
+        "open_cover": "Open",
+        "close_cover": "Close",
+        "stop_cover": "Stop",
+        "half_open": "Open to 50%",
+        "run_5": "Run for 5 min",
+        "run_10": "Run for 10 min",
+        "run_15": "Run for 15 min",
+        "run_20": "Run for 20 min",
+        "run_30": "Run for 30 min",
+        "run_45": "Run for 45 min",
+        "run_60": "Run for 60 min",
+        "run_90": "Run for 90 min"
       }
     }
   }

@@ -5,7 +5,7 @@
 
 Control shared Switcher devices from Home Assistant across separate networks. Review invitations, schedules, energy estimates and firmware versions from one Switcher account. [Installation and coverage in English](docs/installation.md) · [Releases](https://github.com/roeidalm/ha-switcher-cloud/releases)
 
-**גרסת בטא 1.6.0b1** · [מצב 28 הפערים מול האפליקציה](docs/coverage.md) · [English notes and verification](docs/verification.md)
+**גרסת בטא 1.7.0b1** · [מצב 28 הפערים מול האפליקציה](docs/coverage.md) · [English notes and verification](docs/verification.md)
 
 הרכיב מחבר את Home Assistant לחשבון Switcher ומאפשר לבחור חיבור מקומי לכל מכשיר נתמך. הוא מתאים גם לשרת HA חיצוני ולמכשיר שכבר מחובר לראוטר אחר. בשימוש בענן כל צד צריך חיבור לאינטרנט. במצב זה אין צורך בכתובת המקומית של המכשיר, בגילוי ברשת, בהפניית פורטים או בהתקנת אפליקציה בטלפון של המשתמש המוזמן.
 
@@ -46,7 +46,15 @@ Control shared Switcher devices from Home Assistant across separate networks. Re
 
 [פירוט התמיכה המקומית לפי דגם, דרישות הרשת ומגבלות](docs/lan.md)
 
-## מה נוסף בגרסה 1.6
+## מה נוסף בגרסה 1.7
+
+- **איתור מכשיר בחשבון לפי מדבקה** בלוח Switcher. מזינים טקסט או כתובת MAC, ובדפדפן תומך אפשר לבחור תמונת QR. הזיהוי מציג דגם, הרשאה וערוצים אחרי שהמכשיר נוסף לחשבון.
+- **[כפתורי קיצור](docs/panel.md)** לפעולה קבועה ב־HA, ברכב או בקול. כפתור חימום מוגבל בזמן. ברירת המחדל היא ללא כפתורים.
+- **[הכנה לחיבור מקומי](docs/lan.md)** במסך המכשירים וההרשאות. נוספו טיימרים והגבלת זמן לכל ערוצי התאורה הנתמכים, דיווחי תריס ומזגן נוספים ושני חיישני אבחון אופציונליים ל־On Wall. בחירת כיוון ההתקנה של On Wall ניסיונית ודורשת ענן.
+- **[התאמת Breeze](docs/breeze.md)** לפי מצבי עבודה, תמיכה בנדנוד ויצרן בתוצאות תואמות. אישור נוסף נדרש לשלט עם כפתור הפעלה וכיבוי משותף.
+- **[יומן קושחה](docs/firmware.md)** בהרשאת מנהל. לאחר הפעלה מפורשת הוא עוקב אחר גרסאות מדווחות בלי לפנות למכשירים. עדכון קושחה בפועל עדיין אינו נתמך.
+
+## תוספות בגרסה 1.6
 
 - **הוספה לפי תווית המכשיר** מקבלת תוכן QR או כתובת MAC ומחפשת התאמה בחשבון הנבחר. אין פתיחה של קישור או שיוך אוטומטי אצל היצרן. במכשיר חדש נדרשת עדיין הגדרת רשת במקום.
 - **תוכניות מקומיות** כוללות יצירה ועריכה ישירה בשישה דגמים, לרבות שקע. ניתן לשמור שמות בעברית. שינוי כיוון ההתקנה ב־V4 דורש דיווח מצב תואם.
@@ -128,6 +136,7 @@ Control shared Switcher devices from Home Assistant across separate networks. Re
 | `breeze_assume_state` | סנכרון מצב הדלקה של Breeze בלי שידור אינפרה־אדום. |
 | `breeze_turn_on_with_timer`, `breeze_set_auto_off` | הפעלה קצובה או מגבלת כיבוי למזגן. ביטול מגבלה דורש אישור מפורש. |
 | `get_history`, `get_cost_report`, `get_monthly_costs` | היסטוריית שימוש, דוח עלות והשוואה חודשית. |
+| `firmware_history` | הפעלת מעקב מקומי, צפייה בשינויי גרסה או הפסקה ומחיקה של היומן. |
 | `firmware_inventory` | סקירת גרסאות לחשבון כולו עם בדיקות קטלוג אופציונליות לכל דגם מתאים. |
 | `get_device_events` | קריאת יומן התראות היצרן שכבר נשמר ב־HA, בלי לפתוח את התיבה בשרת. |
 | `firmware_info` | גרסה מותקנת, בדיקת קטלוג אופציונלית ותאריך פרסום אם זמין. |
@@ -138,7 +147,7 @@ Control shared Switcher devices from Home Assistant across separate networks. Re
 | `set_nickname`, `sort_devices`, `sort_groups` | כינוי החשבון וסדר התצוגה בחשבון היצרן. |
 | `control_group` | הפעלת קבוצה לפי הרכב מדויק שאושר מראש. נבדקת התאמה בין סוגי המכשירים והפעולה. |
 | `breeze_profile` | זיהוי פרופיל השלט הקיים וחיפוש יכולות במאגר המקומי. |
-| `plug_auto_off`, `mounting_direction`, `shutter_setup` | [מגבלת כיבוי לשקע, כיוון התקנת V4 ומצבי תריס](docs/settings.md). כיול יכול להזיז תריס ודורש השגחה במקום. |
+| `plug_auto_off`, `mounting_direction`, `shutter_setup` | [מגבלת כיבוי לשקע, כיוון התקנת V4 ו־On Wall ומצבי תריס](docs/settings.md). כיול יכול להזיז תריס ודורש השגחה במקום. |
 | `monthly_report_email` | הצגת העדפת קבלת דוח חודשי בדוא״ל ושינוי בכפוף לאישור. |
 
 הפעלת התראות היצרן גורמת לקריאת תיבת ההודעות אחרי איתות על הודעות חדשות, גם כשמעקב ההזמנות מושהה. הקריאה עשויה להשפיע על מצב הקריאה בשרת. הרכיב שומר הזמנות שנמצאו בלי להשיב להן. לאירועים מזוהים הוא מפרסם `switcher_cloud_device_event` עם סוג האירוע, מזהה ההודעה, מועד ומזהה חשבון HA, ללא תוכן ההודעה. אין להסתמך על מזהה ההודעה לזיהוי מכשיר.

@@ -107,4 +107,7 @@ async def get_catalog(coordinator: SwitcherCloudCoordinator, firm_key: str, firm
         16384,
         params={"version": "0", "firmKey": firm_key, "firmType": str(firm_type), "Status": "1"},
     )
-    return {key: record.get(key) for key in ("version", "hashValue")}
+    fields = {key: record.get(key) for key in ("version", "hashValue")}
+    if "size" in record:
+        fields["size"] = record["size"]
+    return fields

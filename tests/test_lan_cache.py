@@ -90,6 +90,8 @@ async def test_fresh_private_owner_restart_and_power_only(owner):
     data = await store.async_load()
     assert set(data) == {"checked", "revision", "owners"}
     assert data["owners"] == {"42": CFG["restart_id"]}
+    assert co.lan.restart_expiry("42") == data["checked"] + 3600
+    assert co.lan.restart_expiry("43") is None
     assert all(x not in str(data) for x in ("private", ROW["name"], CFG["host"], CFG["device_id"]))
 
     restored = new(offline=True)
